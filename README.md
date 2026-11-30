@@ -67,11 +67,11 @@ MuseScore 4 CLI is detected on PATH or in its standard macOS application locatio
 
 ## Hosted web test
 
-A separate test deployment is available for trying the browser interface from GitHub Pages with the Python API hosted on Render. It is still possible to run the app locally with `run-macos.command`.
+The FastAPI service can serve the complete interface and processing API from one Render URL. GitHub Pages is also configured as an optional separate frontend.
 
-See [docs/WEB_TEST_DEPLOYMENT.md](docs/WEB_TEST_DEPLOYMENT.md) for the setup steps.
+See [docs/WEB_TEST_DEPLOYMENT.md](docs/WEB_TEST_DEPLOYMENT.md) for deployment steps.
 
-**Web-mode privacy:** when connected to a hosted backend, MusicXML files and SoundFonts you upload are sent to that server for processing. Use only test material that you are allowed to upload. The hosted test API uses a shared access key and is not a production multi-user service.
+**Web-mode privacy:** in a hosted test, MusicXML files and SoundFonts you upload are sent to the remote server for processing. Use only test material you are allowed to upload. The hosted API uses a shared access key and is not a production multi-user service.
 
 ## Optional sampled-piano sound
 
