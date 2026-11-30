@@ -58,26 +58,19 @@ if ALLOWED_ORIGINS:
 @app.middleware("http")
 async def enforce_test_access_key(request, call_next):
     # Let CORS preflight reach CORSMiddleware. Health is public for platform
-    # monitoring; the MusicXML URL is a high-entropy, per-upload capability URL
-    # used by OSMD, which cannot attach the custom access header.
+    # monitoring; every other API endpoint requires the shared test key.
     path = request.url.path
-    public_musicxml = (
-        request.method == "GET"
-        and path.startswith("/api/scores/")
-        and path.endswith("/musicxml")
-    )
-    if (
-        ACCESS_KEY
-        and path.startswith("/api/")
-        and path != "/api/health"
-        and not public_musicxml
-        and request.method != "OPTIONS"
-    ):
+    if ACCESS_KEY and path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS":
         supplied = request.headers.get("X-MIDI-MP4-Access-Key", "")
         if not hmac.compare_digest(supplied, ACCESS_KEY):
+            # This middleware runs before the inner CORS middleware. Add the
+            # matching origin header so the browser can read a 401 response.
+            origin = request.headers.get("Origin", "")
+            headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin in ALLOWED_ORIGINS else {}
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Cheia de acces lipsește sau este incorectă."},
+                headers=headers,
             )
     return await call_next(request)
 
