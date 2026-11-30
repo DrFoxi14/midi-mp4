@@ -1,0 +1,620 @@
+import { Midi } from "@tonejs/midi";
+import JSZip from "jszip";
+
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const SATB = ["Soprano", "Alto", "Tenor", "Bass"];
+  const VOICE_TERMS = {
+    Soprano: ["soprano", "sop", "s."],
+    Alto: ["alto", "contralto", "alt", "a."],
+    Tenor: ["tenor", "ten", "t."],
+    Bass: ["bass", "basso", "baritone", "b."]
+  };
+  const state = {
+    score: null,
+    osmd: null,
+    audioContext: null,
+    activeNodes: [],
+    animationFrame: 0,
+    playbackStart: 0,
+    playbackDuration: 0,
+    sourceXml: "",
+    sourceName: "",
+    sourceType: ""
+  };
+
+  function canonicalVoice(name) {
+    const low = String(name || "").toLowerCase().replace(/[^a-z.]/g, "");
+    for (const [voice, terms] of Object.entries(VOICE_TERMS)) {
+      if (terms.some((term) => low.includes(term.replace(/ /g, "")))) return voice;
+    }
+    return null;
+  }
+
+  function childText(node, name) {
+    const child = [...(node?.children || [])].find((item) => item.localName === name);
+    return child?.textContent?.trim() || "";
+  }
+
+  function parseXml(xmlText, sourceName) {
+    const doc = new DOMParser().parseFromString(xmlText, "application/xml");
+    if (doc.querySelector("parsererror")) throw new Error("Fișierul XML nu este valid sau este corupt.");
+    const root = doc.documentElement;
+    if (!root || !["score-partwise", "score-timewise"].includes(root.localName)) {
+      throw new Error("Fișierul nu pare să fie un document MusicXML partwise.");
+    }
+    if (root.localName === "score-timewise") {
+      throw new Error("MusicXML timewise nu este încă suportat. Exportă partitura ca MusicXML partwise.");
+    }
+
+    const partNamesById = new Map();
+    const partList = [...root.children].find((node) => node.localName === "part-list");
+    for (const item of [...(partList?.children || [])].filter((node) => node.localName === "score-part")) {
+      const id = item.getAttribute("id");
+      const displayName = childText(item, "part-name") || id || "Part";
+      if (id) partNamesById.set(id, displayName);
+    }
+
+    const partNodes = [...root.children].filter((node) => node.localName === "part");
+    if (!partNodes.length) throw new Error("Partitura nu conține părți muzicale.");
+
+    const assigned = new Map();
+    const used = new Set();
+    const rawNames = partNodes.map((part, index) => partNamesById.get(part.getAttribute("id")) || part.getAttribute("id") || "Part " + (index + 1));
+    rawNames.forEach((name, index) => {
+      const voice = canonicalVoice(name);
+      if (voice && !used.has(voice)) {
+        assigned.set(index, voice);
+        used.add(voice);
+      }
+    });
+    if (partNodes.length >= 3) {
+      rawNames.forEach((name, index) => {
+        if (assigned.has(index)) return;
+        const remaining = SATB.find((voice) => !used.has(voice));
+        if (remaining) {
+          assigned.set(index, remaining);
+          used.add(remaining);
+        } else {
+          assigned.set(index, "Part " + (index + 1));
+        }
+      });
+    } else {
+      rawNames.forEach((name, index) => {
+        if (!assigned.has(index)) assigned.set(index, "Part " + (index + 1));
+      });
+    }
+
+    const notes = [];
+    const tempoMarks = [];
+    let totalQuarters = 0;
+    for (let partIndex = 0; partIndex < partNodes.length; partIndex++) {
+      const part = partNodes[partIndex];
+      const voice = assigned.get(partIndex);
+      const partName = rawNames[partIndex];
+      let divisions = 1;
+      let partOffset = 0;
+      const measures = [...part.children].filter((node) => node.localName === "measure");
+      for (let measureIndex = 0; measureIndex < measures.length; measureIndex++) {
+        const measure = measures[measureIndex];
+        let cursor = 0;
+        let lastOnset = 0;
+        let measureEnd = 0;
+        for (const element of [...measure.children]) {
+          if (element.localName === "attributes") {
+            const nextDivisions = Number(childText(element, "divisions"));
+            if (Number.isFinite(nextDivisions) && nextDivisions > 0) divisions = nextDivisions;
+            continue;
+          }
+          if (element.localName === "backup" || element.localName === "forward") {
+            const amount = Number(childText(element, "duration")) / divisions;
+            if (Number.isFinite(amount) && amount >= 0) {
+              cursor = element.localName === "backup" ? Math.max(0, cursor - amount) : cursor + amount;
+              measureEnd = Math.max(measureEnd, cursor);
+            }
+            continue;
+          }
+          if (element.localName === "direction") {
+            const directionOffset = Number(childText(element, "offset") || 0) / divisions;
+            const soundNode = [...element.children].find((node) => node.localName === "sound");
+            const soundTempo = Number(soundNode?.getAttribute("tempo"));
+            const metro = element.getElementsByTagNameNS("*", "per-minute")[0];
+            const metroTempo = Number(metro?.textContent);
+            const bpm = Number.isFinite(soundTempo) && soundTempo > 0 ? soundTempo : metroTempo;
+            if (Number.isFinite(bpm) && bpm >= 20 && bpm <= 400) {
+              tempoMarks.push({ start_q: Math.max(0, partOffset + cursor + directionOffset), bpm });
+            }
+            continue;
+          }
+          if (element.localName !== "note") continue;
+
+          const durationRaw = Number(childText(element, "duration"));
+          const durationQ = Number.isFinite(durationRaw) ? Math.max(0, durationRaw / divisions) : 0;
+          const isChordTone = [...element.children].some((node) => node.localName === "chord");
+          const startLocal = isChordTone ? lastOnset : cursor;
+          if (!isChordTone) {
+            lastOnset = cursor;
+            cursor += durationQ;
+          }
+          measureEnd = Math.max(measureEnd, startLocal + durationQ, cursor);
+          if (durationQ <= 0) continue;
+
+          const restNode = [...element.children].find((node) => node.localName === "rest");
+          if (restNode) {
+            notes.push({
+              voice, part_name: partName, pitch: null,
+              start_q: partOffset + startLocal, duration_q: durationQ,
+              is_rest: true, tie: null, measure: measure.getAttribute("number") || String(measureIndex + 1)
+            });
+            continue;
+          }
+          const pitchNode = [...element.children].find((node) => node.localName === "pitch");
+          if (!pitchNode) continue;
+          const step = childText(pitchNode, "step").toUpperCase();
+          const octave = Number(childText(pitchNode, "octave"));
+          const alter = Number(childText(pitchNode, "alter") || 0);
+          const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[step];
+          if (base === undefined || !Number.isFinite(octave)) continue;
+          const pitch = (octave + 1) * 12 + base + alter;
+          const tieElements = [
+            ...[...element.children].filter((node) => node.localName === "tie"),
+            ...(element.getElementsByTagNameNS("*", "tied") ? [...element.getElementsByTagNameNS("*", "tied")] : [])
+          ];
+          const tieTypes = new Set(tieElements.map((node) => node.getAttribute("type")).filter(Boolean));
+          const tie = tieTypes.has("start") && tieTypes.has("stop") ? "continue"
+            : tieTypes.has("start") ? "start" : tieTypes.has("stop") ? "stop" : null;
+          notes.push({
+            voice, part_name: partName, pitch,
+            start_q: partOffset + startLocal, duration_q: durationQ,
+            is_rest: false, tie, measure: measure.getAttribute("number") || String(measureIndex + 1)
+          });
+        }
+        partOffset += measureEnd;
+      }
+      totalQuarters = Math.max(totalQuarters, partOffset);
+    }
+
+    notes.sort((a, b) => a.start_q - b.start_q || a.voice.localeCompare(b.voice) || (a.pitch ?? -1) - (b.pitch ?? -1));
+    const uniqueTempos = new Map();
+    tempoMarks.sort((a, b) => a.start_q - b.start_q).forEach((item) => uniqueTempos.set(item.start_q.toFixed(5), item));
+    let tempos = [...uniqueTempos.values()].sort((a, b) => a.start_q - b.start_q);
+    if (!tempos.length || tempos[0].start_q > 0) tempos.unshift({ start_q: 0, bpm: tempos[0]?.bpm || 100 });
+
+    const names = {};
+    for (const [index, voice] of assigned.entries()) names[voice] = rawNames[index];
+    const title = childText([...root.children].find((node) => node.localName === "work"), "work-title")
+      || childText(root, "movement-title")
+      || sourceName.replace(/\.[^.]+$/, "");
+    return {
+      title, part_names: names, voice_order: [...assigned.values()],
+      notes, tempos, total_quarters: totalQuarters,
+      note_count: notes.filter((event) => !event.is_rest && event.pitch !== null).length,
+      voices_found: [...new Set(notes.filter((event) => !event.is_rest).map((event) => event.voice))]
+    };
+  }
+
+  async function getXmlFromFile(file) {
+    const ext = file.name.toLowerCase().split(".").pop();
+    if (ext === "xml" || ext === "musicxml") return await file.text();
+    if (ext !== "mxl") throw new Error("Format nesuportat. Alege .musicxml, .xml sau .mxl. Fișierele .mscz nu sunt suportate în browser.");
+    const zip = await JSZip.loadAsync(file);
+    const containerFile = zip.file("META-INF/container.xml");
+    if (!containerFile) throw new Error("Arhiva MXL nu conține META-INF/container.xml.");
+    const containerText = await containerFile.async("text");
+    const containerDoc = new DOMParser().parseFromString(containerText, "application/xml");
+    const rootfile = containerDoc.getElementsByTagNameNS("*", "rootfile")[0];
+    const rootPath = rootfile?.getAttribute("full-path");
+    let xmlFile = rootPath ? zip.file(rootPath) : null;
+    if (!xmlFile) {
+      const candidates = Object.keys(zip.files).filter((name) => /\.(musicxml|xml)$/i.test(name) && !zip.files[name].dir);
+      if (!candidates.length) throw new Error("Nu am găsit documentul MusicXML în arhiva MXL.");
+      xmlFile = zip.file(candidates[0]);
+    }
+    const xml = await xmlFile.async("text");
+    if (xml.length > 150 * 1024 * 1024) throw new Error("MusicXML-ul extras depășește limita de 150 MB.");
+    return xml;
+  }
+
+  function scaleTempos(tempos, referenceBpm) {
+    const sourceBpm = tempos.find((item) => item.start_q <= 0)?.bpm || 100;
+    const factor = referenceBpm / sourceBpm;
+    return tempos.map((item) => ({ start_q: item.start_q, bpm: item.bpm * factor }));
+  }
+
+  function secondsAtQuarter(positionQ, tempos) {
+    if (positionQ <= 0) return 0;
+    const ordered = [...tempos].sort((a, b) => a.start_q - b.start_q);
+    if (!ordered.length) ordered.push({ start_q: 0, bpm: 100 });
+    if (ordered[0].start_q > 0) ordered.unshift({ start_q: 0, bpm: ordered[0].bpm });
+    let seconds = 0;
+    for (let index = 0; index < ordered.length; index++) {
+      const item = ordered[index];
+      const start = Math.max(0, item.start_q);
+      const end = ordered[index + 1]?.start_q ?? positionQ;
+      if (positionQ <= start) break;
+      const segmentEnd = Math.min(positionQ, end);
+      if (segmentEnd > start) seconds += (segmentEnd - start) * 60 / item.bpm;
+      if (positionQ <= end) break;
+    }
+    return seconds;
+  }
+
+  function collapseTies(events) {
+    const ordered = events.filter((event) => !event.is_rest && event.pitch !== null)
+      .sort((a, b) => a.voice.localeCompare(b.voice) || a.pitch - b.pitch || a.start_q - b.start_q);
+    const output = [];
+    const open = new Map();
+    for (const event of ordered) {
+      const key = event.voice + ":" + event.pitch;
+      const previous = open.get(key);
+      if (previous && Math.abs(previous.start_q + previous.duration_q - event.start_q) < 1e-5 && ["stop", "continue"].includes(event.tie)) {
+        previous.duration_q += event.duration_q;
+        previous.tie = event.tie;
+        if (event.tie === "stop") open.delete(key);
+        else open.set(key, previous);
+        continue;
+      }
+      const copy = { ...event };
+      output.push(copy);
+      if (event.tie === "start" || event.tie === "continue") open.set(key, copy);
+      else if (event.tie === "stop") open.delete(key);
+    }
+    return output.sort((a, b) => a.start_q - b.start_q || a.voice.localeCompare(b.voice) || a.pitch - b.pitch);
+  }
+
+  function formatTime(seconds) {
+    const safe = Math.max(0, Math.floor(seconds || 0));
+    return String(Math.floor(safe / 60)).padStart(2, "0") + ":" + String(safe % 60).padStart(2, "0");
+  }
+
+  function selectedVoices() {
+    return [...document.querySelectorAll(".voice-chip input:checked")].map((input) => input.value)
+      .filter((voice) => state.score && Object.prototype.hasOwnProperty.call(state.score.part_names, voice));
+  }
+
+  function showError(message) {
+    $("error-banner").textContent = message || "A apărut o eroare neașteptată.";
+    $("error-banner").hidden = false;
+  }
+
+  function clearError() {
+    $("error-banner").hidden = true;
+    $("error-banner").textContent = "";
+  }
+
+  async function renderScore(xmlText) {
+    if (!window.opensheetmusicdisplay?.OpenSheetMusicDisplay) {
+      throw new Error("Lipsește rendererul de partituri OSMD. Reîncarcă pagina după ce build-ul s-a terminat.");
+    }
+    const target = $("score-render");
+    target.innerHTML = "";
+    const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(target, {
+      autoResize: true,
+      backend: "svg",
+      drawTitle: true,
+      drawComposer: true,
+      drawPartNames: true,
+      pageFormat: "Endless",
+      drawingParameters: "compacttight",
+      newSystemFromXML: false
+    });
+    await osmd.load(xmlText, state.score.title);
+    osmd.render();
+    state.osmd = osmd;
+  }
+
+  function showAnalysis(score) {
+    $("note-count").textContent = score.note_count.toLocaleString("ro-RO");
+    $("tempo-count").textContent = String(score.tempos.length);
+    $("voice-count").textContent = String(score.voices_found.length);
+    updateDurationLabel();
+    const counts = {};
+    for (const event of score.notes) if (!event.is_rest && event.pitch !== null) counts[event.voice] = (counts[event.voice] || 0) + 1;
+    const panel = $("voice-analysis");
+    panel.innerHTML = "";
+    for (const voice of SATB) {
+      if (!Object.prototype.hasOwnProperty.call(score.part_names, voice)) continue;
+      const row = document.createElement("div");
+      row.className = "part-item";
+      const label = document.createElement("span");
+      label.textContent = voice;
+      const detail = document.createElement("span");
+      detail.textContent = score.part_names[voice] + " · " + (counts[voice] || 0) + " note";
+      row.append(label, detail);
+      panel.append(row);
+    }
+    for (const voice of Object.keys(score.part_names)) {
+      if (SATB.includes(voice)) continue;
+      const row = document.createElement("div");
+      row.className = "part-item";
+      row.textContent = voice + " · " + (counts[voice] || 0) + " note";
+      panel.append(row);
+    }
+    document.querySelectorAll("[data-midi-voice]").forEach((button) => {
+      const voice = button.dataset.midiVoice;
+      button.disabled = voice !== "all" && !Object.prototype.hasOwnProperty.call(score.part_names, voice);
+    });
+  }
+
+  function updateDurationLabel() {
+    if (!state.score) return;
+    const referenceBpm = Number($("tempo").value);
+    const duration = secondsAtQuarter(state.score.total_quarters, scaleTempos(state.score.tempos, referenceBpm));
+    $("duration").textContent = formatTime(duration);
+  }
+
+  async function importFile(file) {
+    if (!file) return;
+    clearError();
+    stopPlayback();
+    $("upload-status").textContent = "Citesc și analizez local: " + file.name;
+    $("browse").disabled = true;
+    try {
+      if (file.size > 50 * 1024 * 1024) throw new Error("Fișierul depășește limita de 50 MB.");
+      const xmlText = await getXmlFromFile(file);
+      if (!xmlText.trim()) throw new Error("Fișierul MusicXML este gol.");
+      const score = parseXml(xmlText, file.name);
+      if (!score.notes.some((event) => !event.is_rest && event.pitch !== null)) throw new Error("Nu am găsit note muzicale în partitură.");
+      if (score.total_quarters <= 0) throw new Error("Durata partiturii nu a putut fi determinată.");
+      state.score = score;
+      state.sourceXml = xmlText;
+      state.sourceName = file.name;
+      state.sourceType = file.name.toLowerCase().endsWith(".mxl") ? "application/vnd.recordare.musicxml" : "application/vnd.recordare.musicxml+xml";
+      $("score-panel").hidden = false;
+      await renderScore(xmlText);
+      $("score-title").textContent = score.title;
+      $("score-meta").textContent = file.name + " · " + score.note_count + " note detectate · " + score.voice_order.length + " părți";
+      $("preview-button").disabled = false;
+      $("download-midi").disabled = false;
+      showAnalysis(score);
+      $("upload-status").textContent = "Import reușit: " + file.name + " · procesat local";
+      $("cursor-label").textContent = "Cursor: pregătit";
+      $("runtime-status").textContent = "Partitură încărcată local";
+    } catch (error) {
+      state.score = null;
+      $("score-panel").hidden = true;
+      showError(error.message || String(error));
+      $("upload-status").textContent = "Importul nu a reușit.";
+    } finally {
+      $("browse").disabled = false;
+    }
+  }
+
+  function createMidi(voice = "all") {
+    if (!state.score) throw new Error("Importă mai întâi o partitură.");
+    const selected = voice === "all" ? Object.keys(state.score.part_names) : [voice];
+    if (!selected.every((name) => Object.prototype.hasOwnProperty.call(state.score.part_names, name))) {
+      throw new Error("Vocea selectată nu există în partitură.");
+    }
+    const bpm = Number($("tempo").value);
+    const tempos = scaleTempos(state.score.tempos, bpm);
+    const midi = new Midi();
+    midi.name = state.score.title;
+    midi.header.tempos.splice(0, midi.header.tempos.length);
+    for (const item of tempos) {
+      midi.header.tempos.push({ ticks: Math.max(0, Math.round(item.start_q * midi.header.ppq)), bpm: item.bpm });
+    }
+    midi.header.update();
+    const collapsed = collapseTies(state.score.notes);
+    selected.forEach((voiceName) => {
+      const track = midi.addTrack();
+      track.name = voiceName;
+      for (const event of collapsed) {
+        if (event.voice !== voiceName || event.pitch === null) continue;
+        const start = secondsAtQuarter(event.start_q, tempos);
+        const end = secondsAtQuarter(event.start_q + event.duration_q, tempos);
+        track.addNote({
+          midi: event.pitch,
+          time: start,
+          duration: Math.max(0.01, end - start),
+          velocity: 0.82
+        });
+      }
+    });
+    return midi.toArray();
+  }
+
+  function downloadMidi(voice = "all") {
+    try {
+      const bytes = createMidi(voice);
+      const blob = new Blob([bytes], { type: "audio/midi" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      const safeTitle = (state.score.title || "score").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "").slice(0, 60) || "score";
+      anchor.href = url;
+      anchor.download = safeTitle + "-" + (voice === "all" ? "SATB" : voice) + ".mid";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (error) {
+      showError(error.message || String(error));
+    }
+  }
+
+  function stopPlayback() {
+    cancelAnimationFrame(state.animationFrame);
+    state.animationFrame = 0;
+    for (const node of state.activeNodes) {
+      try { node.stop(); } catch (_) {}
+      try { node.disconnect(); } catch (_) {}
+    }
+    state.activeNodes = [];
+    $("pause-button").disabled = true;
+    $("playback-progress").value = 0;
+    $("playback-time").textContent = "00:00 / " + formatTime(state.playbackDuration);
+    $("cursor-label").textContent = "Cursor: oprit";
+  }
+
+  function scheduleTone(context, midiPitch, startAt, endAt, velocity) {
+    if (endAt <= startAt) return;
+    const frequency = 440 * Math.pow(2, (midiPitch - 69) / 12);
+    const partials = [{ ratio: 1, level: 0.075 }, { ratio: 2, level: 0.022 }, { ratio: 3, level: 0.009 }];
+    for (const partial of partials) {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.value = frequency * partial.ratio;
+      const onset = Math.max(context.currentTime + 0.005, startAt);
+      const finish = Math.max(onset + 0.035, endAt);
+      const peak = partial.level * Math.min(1, Math.max(0.2, velocity));
+      gain.gain.setValueAtTime(0.0001, onset);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), onset + Math.min(0.018, (finish - onset) / 3));
+      gain.gain.setValueAtTime(Math.max(0.0002, peak), Math.max(onset + 0.02, finish - 0.045));
+      gain.gain.exponentialRampToValueAtTime(0.0001, finish);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start(onset);
+      oscillator.stop(finish + 0.01);
+      state.activeNodes.push(oscillator, gain);
+    }
+  }
+
+  async function playPreview() {
+    if (!state.score) return;
+    const voices = selectedVoices();
+    if (!voices.length) {
+      showError("Selectează cel puțin o voce pentru preview.");
+      return;
+    }
+    clearError();
+    stopPlayback();
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      showError("Acest browser nu oferă Web Audio API.");
+      return;
+    }
+    state.audioContext = state.audioContext || new AudioContextClass();
+    await state.audioContext.resume();
+    const context = state.audioContext;
+    const tempos = scaleTempos(state.score.tempos, Number($("tempo").value));
+    const total = secondsAtQuarter(state.score.total_quarters, tempos);
+    const offsetSeconds = Number($("offset").value) / 1000;
+    if (total > 1200) {
+      showError("Preview-ul browser este limitat la 20 de minute pentru a evita consumul excesiv de memorie.");
+      return;
+    }
+    const origin = context.currentTime + 0.12;
+    const selectedEvents = collapseTies(state.score.notes).filter((event) => voices.includes(event.voice));
+    if (selectedEvents.length > 50000) {
+      showError("Partitura are prea multe evenimente pentru preview-ul browser în această versiune.");
+      return;
+    }
+    for (const event of selectedEvents) {
+      const rawStart = secondsAtQuarter(event.start_q, tempos) + offsetSeconds;
+      const rawEnd = secondsAtQuarter(event.start_q + event.duration_q, tempos) + offsetSeconds;
+      if (rawEnd <= 0) continue;
+      const start = origin + Math.max(0, rawStart);
+      const end = origin + Math.max(0.04, rawEnd);
+      scheduleTone(context, event.pitch, start, end, 0.82);
+    }
+    state.playbackStart = origin;
+    state.playbackDuration = total;
+    $("pause-button").disabled = false;
+    $("cursor-label").textContent = "Cursor: redare";
+    const update = () => {
+      const elapsed = Math.max(0, context.currentTime - state.playbackStart);
+      const progress = total ? Math.min(100, 100 * elapsed / total) : 100;
+      $("playback-progress").value = progress;
+      $("playback-time").textContent = formatTime(elapsed) + " / " + formatTime(total);
+      if (elapsed >= total + 0.1) {
+        stopPlayback();
+        $("cursor-label").textContent = "Cursor: final";
+        $("piano-status").textContent = "Preview încheiat.";
+        return;
+      }
+      state.animationFrame = requestAnimationFrame(update);
+    };
+    state.animationFrame = requestAnimationFrame(update);
+    $("piano-status").textContent = "Preview sintetizat local · " + voices.join(", ");
+  }
+
+  async function loadDemo() {
+    try {
+      const response = await fetch("./demo-satb.musicxml");
+      if (!response.ok) throw new Error("Fișierul demo nu a putut fi încărcat.");
+      const text = await response.text();
+      const demo = new File([text], "demo-satb.musicxml", { type: "application/vnd.recordare.musicxml+xml" });
+      await importFile(demo);
+    } catch (error) {
+      showError(error.message || String(error));
+    }
+  }
+
+  function reset() {
+    stopPlayback();
+    state.score = null;
+    state.osmd?.clear?.();
+    state.osmd = null;
+    state.sourceXml = "";
+    $("score-panel").hidden = true;
+    $("score-render").innerHTML = "";
+    $("error-banner").hidden = true;
+    $("preview-button").disabled = true;
+    $("download-midi").disabled = true;
+    document.querySelectorAll("[data-midi-voice]").forEach((button) => { button.disabled = true; });
+    $("note-count").textContent = "—";
+    $("duration").textContent = "—";
+    $("tempo-count").textContent = "—";
+    $("voice-count").textContent = "—";
+    $("voice-analysis").innerHTML = "<p>Importă o partitură pentru a vedea analiza.</p>";
+    $("upload-status").textContent = "Totul rulează pe dispozitivul tău. Fișierele nu sunt trimise pe internet.";
+    $("runtime-status").textContent = "Procesare în browser";
+  }
+
+  $("browse").addEventListener("click", () => $("file-input").click());
+  $("file-input").addEventListener("change", (event) => {
+    importFile(event.target.files?.[0]);
+    event.target.value = "";
+  });
+  $("load-demo").addEventListener("click", loadDemo);
+  $("new-score").addEventListener("click", reset);
+  $("dropzone").addEventListener("dragover", (event) => {
+    event.preventDefault();
+    $("dropzone").classList.add("dragging");
+  });
+  $("dropzone").addEventListener("dragleave", () => $("dropzone").classList.remove("dragging"));
+  $("dropzone").addEventListener("drop", (event) => {
+    event.preventDefault();
+    $("dropzone").classList.remove("dragging");
+    importFile(event.dataTransfer.files?.[0]);
+  });
+  $("dropzone").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      $("file-input").click();
+    }
+  });
+  $("preview-button").addEventListener("click", playPreview);
+  $("pause-button").addEventListener("click", stopPlayback);
+  $("download-midi").addEventListener("click", () => downloadMidi("all"));
+  document.querySelectorAll("[data-midi-voice]").forEach((button) => {
+    button.addEventListener("click", () => downloadMidi(button.dataset.midiVoice));
+  });
+  $("download-xml").addEventListener("click", () => {
+    if (!state.sourceXml) return;
+    const blob = new Blob([state.sourceXml], { type: "application/vnd.recordare.musicxml+xml" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = state.sourceName.replace(/\.mxl$/i, ".musicxml");
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  });
+  $("tempo").addEventListener("input", () => {
+    $("tempo-value").textContent = $("tempo").value + " BPM";
+    updateDurationLabel();
+    if (state.animationFrame) stopPlayback();
+  });
+  $("offset").addEventListener("input", () => {
+    $("offset-value").textContent = $("offset").value + " ms";
+  });
+
+  window.addEventListener("beforeunload", () => {
+    stopPlayback();
+    state.audioContext?.close?.();
+  });
+})();
