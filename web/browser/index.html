@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="MIDI-MP4 Browser Studio — import, partitură SATB, MIDI și preview audio, procesate local în browser.">
+  <title>MIDI-MP4 — Browser Studio</title>
+  <link rel="stylesheet" href="./assets/styles.css">
+  <script src="./vendor/osmd.js" defer></script>
+  <script src="./assets/app.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="./" aria-label="MIDI-MP4 home">
+    <span class="brand-mark">M</span>
+    <span>MIDI<span class="brand-dash">—</span>MP4 <small>BROWSER STUDIO</small></span>
+  </a>
+  <div class="local-status"><span class="status-dot"></span><span id="runtime-status">Procesare în browser</span></div>
+</header>
+
+<main class="layout">
+  <section class="workspace">
+    <div class="heading-row">
+      <div>
+        <p class="eyebrow">SCORE WORKSTATION / BROWSER BUILD</p>
+        <h1>Partitură în mișcare.</h1>
+        <p class="subheading">Importă MusicXML, vezi partitura, ascultă vocile și exportă MIDI — fără cont, server sau încărcare de fișiere.</p>
+      </div>
+      <button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button>
+    </div>
+
+    <section id="dropzone" class="dropzone" tabindex="0" aria-label="Importă o partitură">
+      <input id="file-input" type="file" accept=".musicxml,.xml,.mxl" hidden>
+      <div class="upload-symbol">↑</div>
+      <div class="drop-copy"><strong>Trage partitura aici</strong><p>MusicXML · XML · MXL</p></div>
+      <div class="drop-actions">
+        <button id="browse" type="button" class="button button-light">Alege fișierul</button>
+        <button id="load-demo" type="button" class="button button-quiet">Încarcă demo SATB</button>
+      </div>
+      <p id="upload-status" class="upload-status" aria-live="polite">Totul rulează pe dispozitivul tău. Fișierele nu sunt trimise pe internet.</p>
+    </section>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <section id="score-panel" class="score-panel" hidden>
+      <div class="score-toolbar">
+        <div>
+          <p class="eyebrow">PARTITURĂ IMPORTATĂ</p>
+          <h2 id="score-title">—</h2>
+          <span id="score-meta" class="muted-text">—</span>
+        </div>
+        <div class="score-actions">
+          <button id="download-xml" class="button button-quiet" type="button">↓ MusicXML</button>
+          <button id="download-midi" class="button button-primary" type="button">↓ MIDI SATB</button>
+        </div>
+      </div>
+      <div class="score-shell"><div id="score-render" aria-label="Partitură muzicală"></div></div>
+      <div class="score-footer"><span><span class="mini-dot"></span> Afișare MusicXML prin OpenSheetMusicDisplay</span><span id="cursor-label">Cursor: pregătit</span></div>
+    </section>
+
+    <section class="timeline-panel">
+      <div class="timeline-head">
+        <div><p class="eyebrow">PLAYBACK / 02</p><h2>Ascultare și sincronizare</h2></div>
+        <div class="play-controls">
+          <button id="preview-button" class="button button-primary" type="button" disabled>▶ Redă preview</button>
+          <button id="pause-button" class="button button-quiet" type="button" disabled>Ⅱ Oprește</button>
+        </div>
+      </div>
+      <div class="progress-line"><progress id="playback-progress" max="100" value="0"></progress><span id="playback-time">00:00 / 00:00</span></div>
+      <div class="control-grid">
+        <label class="control-block">
+          <span>Tempo de referință</span>
+          <div class="range-line"><input id="tempo" type="range" min="30" max="240" value="100"><output id="tempo-value">100 BPM</output></div>
+          <small>Scalează proporțional marcajele de tempo din partitură.</small>
+        </label>
+        <label class="control-block">
+          <span>Corecție globală</span>
+          <div class="range-line"><input id="offset" type="range" min="-500" max="500" step="10" value="0"><output id="offset-value">0 ms</output></div>
+          <small>Decalează preview-ul audio, fără să modifice MIDI-ul exportat.</small>
+        </label>
+      </div>
+      <div class="voice-row">
+        <span class="voice-row-title">Voci pentru preview</span>
+        <label class="voice-chip soprano"><input type="checkbox" value="Soprano" checked> Soprano</label>
+        <label class="voice-chip alto"><input type="checkbox" value="Alto" checked> Alto</label>
+        <label class="voice-chip tenor"><input type="checkbox" value="Tenor" checked> Tenor</label>
+        <label class="voice-chip bass"><input type="checkbox" value="Bass" checked> Bass</label>
+      </div>
+      <p id="piano-status" class="piano-status" aria-live="polite">Audio synth generat local cu Web Audio API.</p>
+    </section>
+
+    <section class="export-panel">
+      <div class="timeline-head"><div><p class="eyebrow">EXPORT / 03</p><h2>Fișiere MIDI</h2></div><span class="muted-text">Pistă separată pentru fiecare voce</span></div>
+      <div class="export-grid">
+        <article class="export-card"><span class="export-icon">♫</span><div><strong>Cor complet</strong><p>Soprano · Alto · Tenor · Bass</p></div><button data-midi-voice="all" class="icon-button" type="button" disabled aria-label="Descarcă MIDI SATB">↓</button></article>
+        <article class="export-card"><span class="export-icon">S</span><div><strong>Soprano</strong><p>Track MIDI separat</p></div><button data-midi-voice="Soprano" class="icon-button" type="button" disabled aria-label="Descarcă MIDI Soprano">↓</button></article>
+        <article class="export-card"><span class="export-icon">A</span><div><strong>Alto</strong><p>Track MIDI separat</p></div><button data-midi-voice="Alto" class="icon-button" type="button" disabled aria-label="Descarcă MIDI Alto">↓</button></article>
+        <article class="export-card"><span class="export-icon">T</span><div><strong>Tenor</strong><p>Track MIDI separat</p></div><button data-midi-voice="Tenor" class="icon-button" type="button" disabled aria-label="Descarcă MIDI Tenor">↓</button></article>
+        <article class="export-card"><span class="export-icon">B</span><div><strong>Bass</strong><p>Track MIDI separat</p></div><button data-midi-voice="Bass" class="icon-button" type="button" disabled aria-label="Descarcă MIDI Bass">↓</button></article>
+      </div>
+    </section>
+
+    <section class="video-panel">
+      <div><p class="eyebrow">VIDEO / 04</p><h2>Export video</h2></div>
+      <p>Exportul MP4/MOV nu este activ în build-ul browser-only. Randarea video existentă folosea Chromium și FFmpeg pe server; aici nu am activat încă un înlocuitor și nu pretind că funcționează.</p>
+      <span class="coming-soon">URMEAZĂ TESTARE SEPARATĂ</span>
+    </section>
+  </section>
+
+  <aside class="side-panel">
+    <section class="side-card">
+      <p class="eyebrow">ANALIZĂ</p><h3>Partitura ta</h3>
+      <div class="stat"><span>Note detectate</span><strong id="note-count">—</strong></div>
+      <div class="stat"><span>Durată muzicală</span><strong id="duration">—</strong></div>
+      <div class="stat"><span>Marcaje tempo</span><strong id="tempo-count">—</strong></div>
+      <div class="stat"><span>Voci mapate</span><strong id="voice-count">—</strong></div>
+      <div class="stat"><span>Motor audio</span><strong>Web Audio</strong></div>
+      <div id="voice-analysis" class="voice-analysis"><p>Importă o partitură pentru a vedea analiza.</p></div>
+    </section>
+    <section class="side-card">
+      <p class="eyebrow">FLUX DE LUCRU</p>
+      <ol class="steps">
+        <li class="step-active"><span>01</span><div><strong>Importă</strong><small>MusicXML / MXL</small></div></li>
+        <li><span>02</span><div><strong>Verifică</strong><small>Voci · ritm · tempo</small></div></li>
+        <li><span>03</span><div><strong>Ascultă</strong><small>Preview sintetizat</small></div></li>
+        <li><span>04</span><div><strong>Exportă</strong><small>MIDI cu piste separate</small></div></li>
+      </ol>
+    </section>
+    <section class="privacy-card">
+      <span class="privacy-icon">⌂</span>
+      <div><strong>Procesare 100% în browser.</strong><p>Partitura rămâne pe dispozitiv. Pagina nu trimite fișiere către un backend și nu cere chei API.</p></div>
+    </section>
+    <p class="version-text">MIDI-MP4 · BROWSER BUILD 0.2.0</p>
+  </aside>
+</main>
+</body>
+</html>
