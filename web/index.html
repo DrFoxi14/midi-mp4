@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark"><title>MIDI-MP4 — Local SATB Studio</title>
-  <link rel="stylesheet" href="/assets/styles.css">
-  <script src="/vendor/osmd.js" defer></script><script src="/assets/app.js" defer></script>
+  <link rel="stylesheet" href="./assets/styles.css">
+  <script src="./vendor/osmd.js" defer></script><script src="./assets/app.js" defer></script>
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/" aria-label="MIDI-MP4 home"><span class="brand-mark">M</span><span>MIDI<span class="brand-dash">—</span>MP4 <small>LOCAL STUDIO</small></span></a>
-  <div class="local-status"><span class="status-dot"></span><span>Procesare locală</span></div>
+  <a class="brand" href="./" aria-label="MIDI-MP4 home"><span class="brand-mark">M</span><span>MIDI<span class="brand-dash">—</span>MP4 <small>SATB STUDIO</small></span></a>
+  <div class="local-status"><span class="status-dot"></span><span>Procesare prin server</span></div>
 </header>
 <main class="layout">
 <section class="workspace">
-  <div class="heading-row"><div><p class="eyebrow">SCORE WORKSTATION / 01</p><h1>Partitură în mișcare.</h1><p class="subheading">Importă o partitură SATB, verifică notele și generează MIDI local.</p></div><button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button></div>
+  <div class="heading-row"><div><p class="eyebrow">SCORE WORKSTATION / 01</p><h1>Partitură în mișcare.</h1><p class="subheading">Importă o partitură SATB, verifică notele și generează MIDI prin backendul conectat.</p></div><button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button></div>
   <section id="dropzone" class="dropzone" tabindex="0" aria-label="Importă o partitură">
     <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mscz" hidden><div class="upload-symbol">↑</div>
     <div><strong>Trage partitura aici</strong><p>MusicXML · MXL · MuseScore MSCZ</p></div>
     <button id="browse" type="button" class="button button-light">Alege fișierul</button>
-    <p id="upload-status" class="upload-status" aria-live="polite">Fișierul rămâne pe acest dispozitiv.</p>
+    <p id="upload-status" class="upload-status" aria-live="polite">Conectează backendul înainte de a importa o partitură.</p>
   </section>
   <div id="error-banner" class="error-banner" role="alert" hidden></div>
   <section id="score-panel" class="score-panel" hidden>
@@ -46,7 +46,7 @@
       <article class="export-card"><span class="export-icon">B</span><div><strong>Bass</strong><p>Track MIDI separat</p></div><button data-midi-voice="Bass" class="icon-button" type="button" disabled aria-label="Descarcă MIDI Bass">↓</button></article>
     </div>
     <section class="video-export">
-      <div class="video-export-head"><div><strong>Export video MP4 / MOV</strong><p>Partitură sincronizată cu audio local. Cursorul urmărește notele active; două sisteme sunt încadrate în cadru.</p></div><span class="local-tag">LOCAL RENDER</span></div>
+      <div class="video-export-head"><div><strong>Export video MP4 / MOV</strong><p>Partitură sincronizată cu audio generat de backend. Cursorul urmărește notele active; două sisteme sunt încadrate în cadru.</p></div><span class="local-tag">LOCAL RENDER</span></div>
       <div class="video-export-controls">
         <label><span>Partitură / voce</span><select id="video-voice"><option value="all">SATB — toate vocile</option></select></label>
         <label><span>Audio pentru voce</span><select id="video-mode"><option value="isolated">Doar vocea selectată</option><option value="accompaniment">Voce în prim-plan + acompaniament</option></select></label>
@@ -62,15 +62,24 @@
   </section>
 </section>
 <aside class="side-panel">
-  <section class="side-card"><p class="eyebrow">ANALIZĂ LOCALĂ</p><h3>Partitura ta</h3><div class="stat"><span>Note detectate</span><strong id="note-count">—</strong></div><div class="stat"><span>Durată muzicală</span><strong id="duration">—</strong></div><div class="stat"><span>Marcaje tempo</span><strong id="tempo-count">—</strong></div><div class="stat"><span>Voci mapate</span><strong id="voice-count">—</strong></div><div class="stat"><span>Motor audio</span><strong id="piano-backend">—</strong></div>
+  <section class="side-card api-connection">
+    <p class="eyebrow">CONEXIUNE / API</p>
+    <h3>Server de procesare</h3>
+    <label class="api-field"><span>URL backend</span><input id="api-base-url" type="url" placeholder="https://numele-serviciului.onrender.com" autocomplete="url"></label>
+    <label class="api-field"><span>Cheie de acces</span><input id="api-access-key" type="password" placeholder="Cheia configurată pe server" autocomplete="off"></label>
+    <button id="backend-connect" class="button button-primary api-connect-button" type="button">Conectează serverul</button>
+    <p id="api-connection-status" class="api-connection-status" role="status" aria-live="polite">Configurează URL-ul și cheia serverului. În modul local, lasă URL-ul gol.</p>
+    <p class="api-security-note">Cheia se salvează numai în acest browser. Nu o introduce pe un dispozitiv public și nu o distribui.</p>
+  </section>
+  <section class="side-card"><p class="eyebrow">ANALIZĂ</p><h3>Partitura ta</h3><div class="stat"><span>Note detectate</span><strong id="note-count">—</strong></div><div class="stat"><span>Durată muzicală</span><strong id="duration">—</strong></div><div class="stat"><span>Marcaje tempo</span><strong id="tempo-count">—</strong></div><div class="stat"><span>Voci mapate</span><strong id="voice-count">—</strong></div><div class="stat"><span>Motor audio</span><strong id="piano-backend">—</strong></div>
     <p id="piano-backend-note" class="audio-backend-note">Verific configurația audio locală…</p>
     <div class="soundfont-tools">
       <input id="soundfont-input" type="file" accept=".sf2,.sf3" hidden>
       <div class="soundfont-actions"><button id="choose-soundfont" class="button button-quiet" type="button">Alege SoundFont local</button><button id="clear-soundfont" class="button button-quiet" type="button">Revino la synth</button></div>
       <p id="soundfont-status" aria-live="polite">Opțional: fișier SF2/SF3 de până la 512 MB. Se procesează numai pe acest dispozitiv.</p>
     </div><div id="voice-analysis" class="voice-analysis"><p>Importă o partitură pentru a vedea analiza.</p></div></section>
-  <section class="side-card"><p class="eyebrow">FLUX DE LUCRU</p><ol class="steps"><li class="step-active"><span>01</span><div><strong>Importă</strong><small>MusicXML / MSCZ</small></div></li><li><span>02</span><div><strong>Verifică</strong><small>Voci · ritm · tempo</small></div></li><li><span>03</span><div><strong>Ascultă</strong><small>Preview offline</small></div></li><li><span>04</span><div><strong>Exportă</strong><small>MIDI cu piste separate</small></div></li></ol></section>
-  <section class="privacy-card"><span class="privacy-icon">⌂</span><div><strong>Fără cloud. Fără upload extern.</strong><p>API-ul ascultă doar pe localhost. Partitura este procesată pe calculatorul care rulează aplicația.</p></div></section>
+  <section class="side-card"><p class="eyebrow">FLUX DE LUCRU</p><ol class="steps"><li class="step-active"><span>01</span><div><strong>Importă</strong><small>MusicXML / MSCZ</small></div></li><li><span>02</span><div><strong>Verifică</strong><small>Voci · ritm · tempo</small></div></li><li><span>03</span><div><strong>Ascultă</strong><small>Preview audio</small></div></li><li><span>04</span><div><strong>Exportă</strong><small>MIDI cu piste separate</small></div></li></ol></section>
+  <section class="privacy-card"><span class="privacy-icon">⌂</span><div><strong>Procesare în backendul conectat.</strong><p>Partitura este trimisă serverului configurat. Poate fi calculatorul tău (local) sau un server online.</p></div></section>
   <p class="version-text">MIDI-MP4 · FOUNDATION 0.1.0</p>
 </aside>
 </main>

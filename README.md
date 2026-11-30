@@ -65,6 +65,14 @@ Open http://127.0.0.1:8765. Check http://127.0.0.1:8765/api/health for installed
 
 MuseScore 4 CLI is detected on PATH or in its standard macOS application location. If it is unavailable, export the score from MuseScore as MusicXML and import that file.
 
+## Hosted web test
+
+A separate test deployment is available for trying the browser interface from GitHub Pages with the Python API hosted on Render. It is still possible to run the app locally with `run-macos.command`.
+
+See [docs/WEB_TEST_DEPLOYMENT.md](docs/WEB_TEST_DEPLOYMENT.md) for the setup steps.
+
+**Web-mode privacy:** when connected to a hosted backend, MusicXML files and SoundFonts you upload are sent to that server for processing. Use only test material that you are allowed to upload. The hosted test API uses a shared access key and is not a production multi-user service.
+
 ## Optional sampled-piano sound
 
 The default preview is synthesized and needs no extra assets. For a sampled piano, install FluidSynth locally and point the app at a SoundFont file you already have:

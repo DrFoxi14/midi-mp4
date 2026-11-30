@@ -1,12 +1,36 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [] };
+  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoDownloadUrl: null, animating: false, lastCursorQ: 0, health: null, backendReady: false, videoJobId: null, highlightedNotes: [] };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
   const errorBanner = $("error-banner");
   const player = $("audio-player");
+  const API_BASE_STORAGE_KEY = "midiMp4ApiBaseUrl";
+  const API_KEY_STORAGE_KEY = "midiMp4AccessKey";
+  let apiBaseUrl = (localStorage.getItem(API_BASE_STORAGE_KEY) || "").trim().replace(/\/+$/, "");
+  let apiAccessKey = localStorage.getItem(API_KEY_STORAGE_KEY) || "";
+  $("api-base-url").value = apiBaseUrl;
+  $("api-access-key").value = apiAccessKey;
+
+  function apiUrl(path) {
+    if (/^https?:\/\//i.test(path)) return path;
+    const normalizedPath = path.startsWith("/") ? path : "/" + path;
+    return apiBaseUrl + normalizedPath;
+  }
+
+  function apiFetch(path, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (apiAccessKey) headers.set("X-MIDI-MP4-Access-Key", apiAccessKey);
+    return fetch(apiUrl(path), { ...options, headers });
+  }
+
+  function setApiStatus(message, stateName) {
+    const status = $("api-connection-status");
+    status.textContent = message;
+    status.dataset.state = stateName || "idle";
+  }
 
   function updatePianoStatus(piano) {
     piano = piano || {backend: "synthesized", message: "Se folosește sintetizarea offline."};
@@ -19,7 +43,7 @@
   function showError(message) { errorBanner.textContent = message || "A apărut o eroare neașteptată."; errorBanner.hidden = false; }
   function clearError() { errorBanner.hidden = true; errorBanner.textContent = ""; }
   function canExportVideo() {
-    return Boolean(state.scoreId && state.health && state.health.video_export_available
+    return Boolean(state.backendReady && state.scoreId && state.health && state.health.video_export_available
       && $("accept-reflowed").checked && !state.videoJobId);
   }
   function updateVideoExportAvailability() {
@@ -34,21 +58,75 @@
     $("new-score").disabled = busy || Boolean(state.videoJobId);
     const videoButton = $("export-video");
     if (videoButton) videoButton.disabled = busy || !canExportVideo();
-    uploadStatus.textContent = text || (busy ? "Procesez local…" : "Fișierul rămâne pe acest dispozitiv.");
+    uploadStatus.textContent = text || (busy ? "Procesez pe backend…" : "Fișierul este trimis către backendul conectat.");
   }
   function selectedVoices() {
     return [...document.querySelectorAll(".voice-chip input:checked")].map((i) => i.value);
   }
   async function jsonRequest(url, options) {
-    const response = await fetch(url, options);
+    const response = await apiFetch(url, options);
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.detail || body.message || "Cererea a eșuat (" + response.status + ").");
     return body;
   }
+
+  async function connectBackend() {
+    const rawBase = $("api-base-url").value.trim().replace(/\/+$/, "");
+    const rawKey = $("api-access-key").value.trim();
+    let nextBase = "";
+    try {
+      if (rawBase) {
+        const parsed = new URL(rawBase);
+        if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("URL-ul trebuie să înceapă cu https:// sau http://.");
+        if (window.location.protocol === "https:" && parsed.protocol !== "https:") {
+          throw new Error("Pagina este HTTPS. Backendul trebuie să folosească HTTPS.");
+        }
+        if (parsed.pathname !== "/" || parsed.search || parsed.hash) {
+          throw new Error("Introdu doar domeniul backendului, fără cale, parametri sau fragment.");
+        }
+        nextBase = parsed.origin;
+      }
+      if (state.scoreId && nextBase !== apiBaseUrl) resetSession();
+      apiBaseUrl = nextBase;
+      apiAccessKey = rawKey;
+      localStorage.setItem(API_BASE_STORAGE_KEY, apiBaseUrl);
+      if (apiAccessKey) localStorage.setItem(API_KEY_STORAGE_KEY, apiAccessKey);
+      else localStorage.removeItem(API_KEY_STORAGE_KEY);
+
+      state.backendReady = false;
+      state.health = null;
+      updateVideoExportAvailability();
+      setApiStatus("Verific backendul…", "pending");
+
+      const healthResponse = await fetch(apiUrl("/api/health"));
+      const health = await healthResponse.json().catch(() => ({}));
+      if (!healthResponse.ok) {
+        throw new Error(health.detail || "Nu găsesc API-ul la această adresă (" + healthResponse.status + ").");
+      }
+      if (health.access_key_required && !apiAccessKey) {
+        throw new Error("Serverul cere cheia de acces. Introdu cheia configurată în serviciul backend.");
+      }
+      const authResponse = await apiFetch("/api/access-check");
+      const authBody = await authResponse.json().catch(() => ({}));
+      if (!authResponse.ok) throw new Error(authBody.detail || "Autorizarea a eșuat.");
+      state.backendReady = true;
+      state.health = health;
+      applyHealth(health);
+      setApiStatus("Conectat la " + (apiBaseUrl || "backendul local") + " · " + (health.mode || "online"), "connected");
+      return true;
+    } catch (error) {
+      state.backendReady = false;
+      state.health = null;
+      updateVideoExportAvailability();
+      setApiStatus(error.message || String(error), "error");
+      return false;
+    }
+  }
   async function importFile(file) {
     if (!file) return;
+    if (!state.backendReady) { showError("Conectează mai întâi un backend funcțional."); return; }
     clearError();
-    setBusy(true, "Import local: " + file.name);
+    setBusy(true, "Trimit partitura către backend: " + file.name);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -90,7 +168,13 @@
       });
       // OSMD can load successfully before Safari has completed layout for a panel
       // that was just revealed. Wait for real layout, render, and verify visible SVG.
-      await osmd.load(result.score_url);
+      const xmlResponse = await apiFetch(result.score_url);
+      if (!xmlResponse.ok) {
+        const body = await xmlResponse.json().catch(() => ({}));
+        throw new Error(body.detail || "Nu pot descărca MusicXML-ul din backend.");
+      }
+      const xmlBlob = await xmlResponse.blob();
+      await osmd.load(xmlBlob);
       state.osmd = osmd;
       if (state.scoreResizeObserver) {
         state.scoreResizeObserver.disconnect();
@@ -245,7 +329,7 @@
       accept_reflowed_engraving: $("accept-reflowed").checked
     };
     try {
-      const response = await fetch("/api/scores/" + state.scoreId + "/video-jobs", {
+      const response = await apiFetch("/api/scores/" + state.scoreId + "/video-jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
@@ -269,7 +353,7 @@
     const jobId = state.videoJobId;
     if (!jobId) return;
     try {
-      const response = await fetch("/api/video-jobs/" + jobId);
+      const response = await apiFetch("/api/video-jobs/" + jobId);
       const job = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(job.detail || "Nu pot citi starea exportului video.");
       $("video-progress").value = Math.round(Number(job.progress || 0) * 100);
@@ -281,8 +365,13 @@
         $("new-score").disabled = false;
         $("video-progress").value = 100;
         $("video-status").textContent = "Gata: " + (job.resolution || "") + " · " + (job.format || "").toUpperCase() + " · " + formatTime(Number(job.duration_seconds || 0)) + " · " + Number(job.frames || 0) + " cadre.";
+        const downloadResponse = await apiFetch(job.download_url);
+        if (!downloadResponse.ok) throw new Error("Exportul este gata, dar descărcarea a eșuat (" + downloadResponse.status + ").");
+        const videoBlob = await downloadResponse.blob();
+        if (state.videoDownloadUrl) URL.revokeObjectURL(state.videoDownloadUrl);
+        state.videoDownloadUrl = URL.createObjectURL(videoBlob);
         const link = $("video-download");
-        link.href = job.download_url;
+        link.href = state.videoDownloadUrl;
         link.download = job.filename || "midi-mp4-video." + (job.format || "mp4");
         link.hidden = false;
         link.textContent = "↓ Descarcă " + (job.filename || "video-ul");
@@ -500,7 +589,7 @@
     $("preview-button").textContent = "Se generează…";
     clearError();
     try {
-      const response = await fetch("/api/scores/" + state.scoreId + "/preview.wav?" + params);
+      const response = await apiFetch("/api/scores/" + state.scoreId + "/preview.wav?" + params);
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(err.detail || "Preview-ul a eșuat (" + response.status + ").");
@@ -515,17 +604,35 @@
     } catch (err) { showError(err.message || String(err)); }
     finally { $("preview-button").disabled = false; $("preview-button").textContent = "▶ Generează preview"; }
   }
-  function downloadMidi(voice) {
-    if (!state.scoreId) return;
+  async function downloadMidi(voice) {
+    if (!state.backendReady || !state.scoreId) return;
     const params = new URLSearchParams({ reference_bpm: $("tempo").value, voice: voice });
-    window.location.assign("/api/scores/" + state.scoreId + "/midi?" + params);
+    try {
+      const response = await apiFetch("/api/scores/" + state.scoreId + "/midi?" + params);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || "Descărcarea MIDI a eșuat (" + response.status + ").");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = (state.score.title || "midi-mp4") + "-" + voice + ".mid";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (error) {
+      showError(error.message || String(error));
+    }
   }
   function resetSession() {
-    if (state.scoreId) fetch("/api/scores/" + state.scoreId, { method: "DELETE" }).catch(() => {});
+    if (state.scoreId) apiFetch("/api/scores/" + state.scoreId, { method: "DELETE" }).catch(() => {});
     player.pause(); player.removeAttribute("src"); player.hidden = true;
     if (state.audioUrl) URL.revokeObjectURL(state.audioUrl);
+    if (state.videoDownloadUrl) URL.revokeObjectURL(state.videoDownloadUrl);
     removeBrowserNoteHighlights();
-    state.audioUrl = null; state.scoreId = null; state.score = null; state.osmd = null; state.lastCursorQ = 0; state.videoJobId = null;
+    state.audioUrl = null; state.videoDownloadUrl = null; state.scoreId = null; state.score = null; state.osmd = null; state.lastCursorQ = 0; state.videoJobId = null;
     $("score-panel").hidden = true; $("score-render").innerHTML = "";
     $("video-progress").value = 0;
     $("video-download").hidden = true;
@@ -556,7 +663,7 @@
     try {
       const form = new FormData();
       form.append("file", file);
-      const response = await fetch("/api/settings/soundfont", { method: "POST", body: form });
+      const response = await apiFetch("/api/settings/soundfont", { method: "POST", body: form });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Nu am putut încărca SoundFont-ul.");
       updatePianoStatus(result.piano);
@@ -574,7 +681,7 @@
     $("soundfont-status").textContent = "Revin la configurația audio anterioară…";
     $("clear-soundfont").disabled = true;
     try {
-      const response = await fetch("/api/settings/soundfont", { method: "DELETE" });
+      const response = await apiFetch("/api/settings/soundfont", { method: "DELETE" });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Nu am putut elimina SoundFont-ul.");
       updatePianoStatus(result.piano);
@@ -617,20 +724,21 @@
   player.addEventListener("play", () => { if (state.score) startCursorSync(); });
   player.addEventListener("pause", () => { state.animating = false; });
   player.addEventListener("ended", () => { state.animating = false; $("cursor-label").textContent = "Cursor: final"; });
-  fetch("/api/health").then(r => r.json()).then(health => {
-    state.health = health;
-    if (!health.osmd_installed) uploadStatus.textContent = "Rendererul de partituri nu este instalat încă. Rulează npm install; API-ul local rămâne disponibil.";
+  function applyHealth(health) {
+    if (!health.osmd_installed) uploadStatus.textContent = "Rendererul OSMD lipsește din backend.";
     updatePianoStatus(health.piano_backend || health.piano || {backend: "synthesized", message: "Se folosește sintetizarea offline."});
     const missing = Object.entries(health.video_dependencies || {}).filter(([, ok]) => !ok).map(([name]) => name);
-    const videoButton = $("export-video");
-    videoButton.disabled = true;
     $("accept-reflowed").checked = false;
+    updateVideoExportAvailability();
     if (health.video_export_available) {
-      $("video-status").textContent = "Motorul local și FFmpeg sunt disponibile. Exportă după importul unei partituri; poate fi necesară instalarea Chromium cu python -m playwright install chromium.";
+      $("video-status").textContent = "Motorul video, Chromium și FFmpeg sunt disponibile pe backend. Importă o partitură pentru a testa exportul.";
     } else {
-      $("video-status").textContent = "Export indisponibil până la instalarea dependențelor locale: " + missing.join(", ") + ". Vezi README.md.";
+      $("video-status").textContent = "Exportul video nu este disponibil pe acest backend: " + missing.join(", ") + ". MIDI și preview pot funcționa în continuare.";
     }
-  }).catch(() => {
-    $("video-status").textContent = "Nu pot verifica dependențele video. Repornește aplicația locală și reîncarcă pagina.";
-  });
+  }
+
+  $("backend-connect").addEventListener("click", connectBackend);
+  $("api-base-url").addEventListener("keydown", (event) => { if (event.key === "Enter") connectBackend(); });
+  $("api-access-key").addEventListener("keydown", (event) => { if (event.key === "Enter") connectBackend(); });
+  connectBackend();
 })();

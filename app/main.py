@@ -2,9 +2,10 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
-import os, shutil, uuid
+import hmac, os, shutil, uuid
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -28,9 +29,54 @@ class ScoreRecord:
 
 scores: dict[str, ScoreRecord] = {}
 video_jobs: dict[str, dict] = {}
-app = FastAPI(title="MIDI-MP4 Local", version="0.1.0",
-              description="Local-only SATB score analysis and MIDI generation.",
+app = FastAPI(title="MIDI-MP4", version="0.1.0",
+              description="SATB score analysis, MIDI generation and synchronized video export.",
               docs_url="/api/docs", redoc_url=None)
+
+# The browser frontend is hosted separately on GitHub Pages for the web-test setup.
+# Keep the allowed origins explicit; do not use "*" for a public test API.
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("MIDI_MP4_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+ACCESS_KEY = os.environ.get("MIDI_MP4_ACCESS_KEY", "").strip()
+REQUIRE_ACCESS_KEY = os.environ.get("MIDI_MP4_REQUIRE_ACCESS_KEY", "false").lower() in {"1", "true", "yes"}
+
+if REQUIRE_ACCESS_KEY and not ACCESS_KEY:
+    raise RuntimeError("MIDI_MP4_ACCESS_KEY must be set when MIDI_MP4_REQUIRE_ACCESS_KEY is enabled.")
+
+if ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-MIDI-MP4-Access-Key"],
+    )
+
+@app.middleware("http")
+async def enforce_test_access_key(request, call_next):
+    # Let CORS preflight reach CORSMiddleware. Health is public for platform
+    # monitoring; every other API endpoint requires the shared test key.
+    path = request.url.path
+    if ACCESS_KEY and path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS":
+        supplied = request.headers.get("X-MIDI-MP4-Access-Key", "")
+        if not hmac.compare_digest(supplied, ACCESS_KEY):
+            # This middleware runs before the inner CORS middleware. Add the
+            # matching origin header so the browser can read a 401 response.
+            origin = request.headers.get("Origin", "")
+            headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin in ALLOWED_ORIGINS else {}
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Cheia de acces lipsește sau este incorectă."},
+                headers=headers,
+            )
+    return await call_next(request)
+
+@app.get("/api/access-check")
+def access_check() -> dict:
+    return {"authorized": True, "access_key_required": bool(ACCESS_KEY)}
 
 def get_score(score_id: str) -> ScoreRecord:
     record = scores.get(score_id)
@@ -58,7 +104,8 @@ def health() -> dict:
     dependencies = video_dependencies()
     return {
         "status": "ok",
-        "mode": "local-only",
+        "mode": "web-test" if ACCESS_KEY else "local-only",
+        "access_key_required": bool(ACCESS_KEY),
         "musescore_cli": find_musescore() is not None,
         "piano_backend": piano_backend_info(),
         "ffmpeg": shutil.which("ffmpeg") is not None,
