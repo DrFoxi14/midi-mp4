@@ -1,7 +1,13 @@
-name: Deploy MIDI-MP4 web frontend
+name: Build and deploy MIDI-MP4 Browser Studio
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "package.json"
+      - ".github/workflows/pages.yml"
+  pull_request:
     branches: [main]
     paths:
       - "web/**"
@@ -11,11 +17,9 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: github-pages
+  group: midi-mp4-pages
   cancel-in-progress: true
 
 jobs:
@@ -29,34 +33,50 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
 
-      - name: Install OSMD browser renderer
+      - name: Install browser dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build static site
+      - name: Build static browser app
         run: |
           mkdir -p _site/assets _site/vendor
-          cp web/index.html _site/index.html
-          cp web/app.js _site/assets/app.js
-          cp web/styles.css _site/assets/styles.css
+          cp web/browser/index.html _site/index.html
+          cp web/browser/styles.css _site/assets/styles.css
+          cp web/browser/demo-satb.musicxml _site/demo-satb.musicxml
           cp node_modules/opensheetmusicdisplay/build/opensheetmusicdisplay.min.js _site/vendor/osmd.js
+          npm run build:browser
           touch _site/.nojekyll
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Verify static output
+        run: |
+          test -s _site/index.html
+          test -s _site/assets/app.js
+          test -s _site/assets/styles.css
+          test -s _site/vendor/osmd.js
+          test -s _site/demo-satb.musicxml
+          ! grep -R -E 'api/(scores|health|access-check)|api-base-url|api-access-key' _site
 
       - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy Browser Studio
         id: deployment
         uses: actions/deploy-pages@v4
