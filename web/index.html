@@ -13,12 +13,12 @@
 </header>
 <main class="layout">
 <section class="workspace">
-  <div class="heading-row"><div><p class="eyebrow">SCORE WORKSTATION / 01</p><h1>Partitură în mișcare.</h1><p class="subheading">Importă o partitură SATB, verifică notele și generează MIDI local.</p></div><button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button></div>
+  <div class="heading-row"><div><p class="eyebrow">SCORE WORKSTATION / 01</p><h1>Partitură în mișcare.</h1><p class="subheading">Importă o partitură SATB, verifică notele și generează MIDI prin backendul conectat.</p></div><button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button></div>
   <section id="dropzone" class="dropzone" tabindex="0" aria-label="Importă o partitură">
     <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mscz" hidden><div class="upload-symbol">↑</div>
     <div><strong>Trage partitura aici</strong><p>MusicXML · MXL · MuseScore MSCZ</p></div>
     <button id="browse" type="button" class="button button-light">Alege fișierul</button>
-    <p id="upload-status" class="upload-status" aria-live="polite">Fișierul este trimis către backendul conectat.</p>
+    <p id="upload-status" class="upload-status" aria-live="polite">Conectează backendul înainte de a importa o partitură.</p>
   </section>
   <div id="error-banner" class="error-banner" role="alert" hidden></div>
   <section id="score-panel" class="score-panel" hidden>
@@ -46,7 +46,7 @@
       <article class="export-card"><span class="export-icon">B</span><div><strong>Bass</strong><p>Track MIDI separat</p></div><button data-midi-voice="Bass" class="icon-button" type="button" disabled aria-label="Descarcă MIDI Bass">↓</button></article>
     </div>
     <section class="video-export">
-      <div class="video-export-head"><div><strong>Export video MP4 / MOV</strong><p>Partitură sincronizată cu audio local. Cursorul urmărește notele active; două sisteme sunt încadrate în cadru.</p></div><span class="local-tag">LOCAL RENDER</span></div>
+      <div class="video-export-head"><div><strong>Export video MP4 / MOV</strong><p>Partitură sincronizată cu audio generat de backend. Cursorul urmărește notele active; două sisteme sunt încadrate în cadru.</p></div><span class="local-tag">LOCAL RENDER</span></div>
       <div class="video-export-controls">
         <label><span>Partitură / voce</span><select id="video-voice"><option value="all">SATB — toate vocile</option></select></label>
         <label><span>Audio pentru voce</span><select id="video-mode"><option value="isolated">Doar vocea selectată</option><option value="accompaniment">Voce în prim-plan + acompaniament</option></select></label>
@@ -78,7 +78,7 @@
       <div class="soundfont-actions"><button id="choose-soundfont" class="button button-quiet" type="button">Alege SoundFont local</button><button id="clear-soundfont" class="button button-quiet" type="button">Revino la synth</button></div>
       <p id="soundfont-status" aria-live="polite">Opțional: fișier SF2/SF3 de până la 512 MB. Se procesează numai pe acest dispozitiv.</p>
     </div><div id="voice-analysis" class="voice-analysis"><p>Importă o partitură pentru a vedea analiza.</p></div></section>
-  <section class="side-card"><p class="eyebrow">FLUX DE LUCRU</p><ol class="steps"><li class="step-active"><span>01</span><div><strong>Importă</strong><small>MusicXML / MSCZ</small></div></li><li><span>02</span><div><strong>Verifică</strong><small>Voci · ritm · tempo</small></div></li><li><span>03</span><div><strong>Ascultă</strong><small>Preview offline</small></div></li><li><span>04</span><div><strong>Exportă</strong><small>MIDI cu piste separate</small></div></li></ol></section>
+  <section class="side-card"><p class="eyebrow">FLUX DE LUCRU</p><ol class="steps"><li class="step-active"><span>01</span><div><strong>Importă</strong><small>MusicXML / MSCZ</small></div></li><li><span>02</span><div><strong>Verifică</strong><small>Voci · ritm · tempo</small></div></li><li><span>03</span><div><strong>Ascultă</strong><small>Preview audio</small></div></li><li><span>04</span><div><strong>Exportă</strong><small>MIDI cu piste separate</small></div></li></ol></section>
   <section class="privacy-card"><span class="privacy-icon">⌂</span><div><strong>Procesare în backendul conectat.</strong><p>Partitura este trimisă serverului configurat. Poate fi calculatorul tău (local) sau un server online.</p></div></section>
   <p class="version-text">MIDI-MP4 · FOUNDATION 0.1.0</p>
 </aside>
