@@ -65,6 +65,22 @@ Open http://127.0.0.1:8765. Check http://127.0.0.1:8765/api/health for installed
 
 MuseScore 4 CLI is detected on PATH or in its standard macOS application location. If it is unavailable, export the score from MuseScore as MusicXML and import that file.
 
+## Browser-only GitHub Pages build
+
+A separate static client is available in `web/browser/`. It does not call FastAPI, Render, or any remote processing service.
+
+- Import: MusicXML `.musicxml`, `.xml`, and compressed MusicXML `.mxl` (maximum source file size 50 MB).
+- Display: OpenSheetMusicDisplay renders the imported score in the browser.
+- Analysis: a browser parser extracts pitches, rests, durations, ties, measures, tempo markings, and part names from standard MusicXML partwise files.
+- MIDI: downloads the full ensemble as separate tracks or an individual named voice.
+- Preview: a lightweight synthesized preview runs locally through the Web Audio API.
+- Demo: use **Încarcă demo SATB** to test the page without supplying a score.
+- Not included yet: direct MuseScore `.mscz` import and MP4/MOV export. The latter remains disabled in this browser-only build rather than silently relying on a server.
+
+GitHub Actions builds this static client. To publish it the first time, open **Repository → Settings → Pages**, choose **GitHub Actions** as the build and deployment source, and save. Subsequent pushes to `main` deploy automatically. The expected site address is `https://drfoxi14.github.io/midi-mp4/` after the first successful deployment.
+
+The browser parser is a first implementation, not a replacement for the more complete music21 parser in the local Python application. It currently expects standard MusicXML partwise input; unusual multi-staff layouts, condensed SATB files, and uncommon MusicXML constructs need separate validation.
+
 ## Hosted web test
 
 The FastAPI service can serve the complete interface and processing API from one Render URL. GitHub Pages is also configured as an optional separate frontend.
