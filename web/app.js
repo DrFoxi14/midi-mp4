@@ -9,13 +9,13 @@
   const player = $("audio-player");
   const API_BASE_STORAGE_KEY = "midiMp4ApiBaseUrl";
   const API_KEY_STORAGE_KEY = "midiMp4AccessKey";
-  let apiBaseUrl = (localStorage.getItem(API_BASE_STORAGE_KEY) || "").trim().replace(/\\/+$/, "");
+  let apiBaseUrl = (localStorage.getItem(API_BASE_STORAGE_KEY) || "").trim().replace(/\/+$/, "");
   let apiAccessKey = localStorage.getItem(API_KEY_STORAGE_KEY) || "";
   $("api-base-url").value = apiBaseUrl;
   $("api-access-key").value = apiAccessKey;
 
   function apiUrl(path) {
-    if (/^https?:\\/\\//i.test(path)) return path;
+    if (/^https?:\/+\//i.test(path)) return path;
     const normalizedPath = path.startsWith("/") ? path : "/" + path;
     return apiBaseUrl + normalizedPath;
   }
@@ -71,7 +71,7 @@
   }
 
   async function connectBackend() {
-    const rawBase = $("api-base-url").value.trim().replace(/\\/+$/, "");
+    const rawBase = $("api-base-url").value.trim().replace(/\/+$/, "");
     const rawKey = $("api-access-key").value.trim();
     let nextBase = "";
     try {
