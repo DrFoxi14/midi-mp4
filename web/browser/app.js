@@ -393,7 +393,7 @@ import JSZip from "jszip";
     midi.name = state.score.title;
     midi.header.tempos.splice(0, midi.header.tempos.length);
     for (const item of tempos) {
-      midi.header.tempos.push({ ticks: Math.max(0, Math.round(item.start_q * midi.header.PPQ)), bpm: item.bpm });
+      midi.header.tempos.push({ ticks: Math.max(0, Math.round(item.start_q * midi.header.ppq)), bpm: item.bpm });
     }
     midi.header.update();
     const collapsed = collapseTies(state.score.notes);
