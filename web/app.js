@@ -15,7 +15,7 @@
   $("api-access-key").value = apiAccessKey;
 
   function apiUrl(path) {
-    if (/^https?:\/+\//i.test(path)) return path;
+    if (/^https?:\/\//i.test(path)) return path;
     const normalizedPath = path.startsWith("/") ? path : "/" + path;
     return apiBaseUrl + normalizedPath;
   }
