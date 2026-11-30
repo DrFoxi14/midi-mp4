@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoDownloadUrl: null, animating: false, lastCursorQ: 0, health: null, backendReady: false, videoJobId: null, highlightedNotes: [] };
+  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, musicxmlUrl: null, videoDownloadUrl: null, animating: false, lastCursorQ: 0, health: null, backendReady: false, videoJobId: null, highlightedNotes: [] };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
@@ -168,7 +168,15 @@
       });
       // OSMD can load successfully before Safari has completed layout for a panel
       // that was just revealed. Wait for real layout, render, and verify visible SVG.
-      await osmd.load(apiUrl(result.score_url));
+      const xmlResponse = await apiFetch(result.score_url);
+      if (!xmlResponse.ok) {
+        const body = await xmlResponse.json().catch(() => ({}));
+        throw new Error(body.detail || "Nu pot descărca MusicXML-ul din backend.");
+      }
+      const xmlBlob = await xmlResponse.blob();
+      if (state.musicxmlUrl) URL.revokeObjectURL(state.musicxmlUrl);
+      state.musicxmlUrl = URL.createObjectURL(xmlBlob);
+      await osmd.load(state.musicxmlUrl);
       state.osmd = osmd;
       if (state.scoreResizeObserver) {
         state.scoreResizeObserver.disconnect();
@@ -624,9 +632,10 @@
     if (state.scoreId) apiFetch("/api/scores/" + state.scoreId, { method: "DELETE" }).catch(() => {});
     player.pause(); player.removeAttribute("src"); player.hidden = true;
     if (state.audioUrl) URL.revokeObjectURL(state.audioUrl);
+    if (state.musicxmlUrl) URL.revokeObjectURL(state.musicxmlUrl);
     if (state.videoDownloadUrl) URL.revokeObjectURL(state.videoDownloadUrl);
     removeBrowserNoteHighlights();
-    state.audioUrl = null; state.videoDownloadUrl = null; state.scoreId = null; state.score = null; state.osmd = null; state.lastCursorQ = 0; state.videoJobId = null;
+    state.audioUrl = null; state.musicxmlUrl = null; state.videoDownloadUrl = null; state.scoreId = null; state.score = null; state.osmd = null; state.lastCursorQ = 0; state.videoJobId = null;
     $("score-panel").hidden = true; $("score-render").innerHTML = "";
     $("video-progress").value = 0;
     $("video-download").hidden = true;
