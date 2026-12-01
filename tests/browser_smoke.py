@@ -71,6 +71,21 @@ try:
         if not color_counts or any(color_counts.get(voice, 0) < 4 for voice in ["Soprano", "Alto", "Tenor", "Bass"]):
             failures.append("Score notes were not color-mapped for all SATB voices: " + repr(color_counts))
 
+        mixer_values = {"Soprano": 65, "Alto": 82, "Tenor": 120, "Bass": 0}
+        for voice, value in mixer_values.items():
+            page.locator(f'[data-voice-volume="{voice}"]').evaluate(
+                "(input, nextValue) => { input.value = String(nextValue); input.dispatchEvent(new Event('input', {bubbles: true})); }",
+                value,
+            )
+        displayed = page.evaluate("""() => Object.fromEntries(
+            [...document.querySelectorAll('[data-voice-volume]')].map((input) => [
+                input.dataset.voiceVolume, input.closest('.mixer-channel')?.querySelector('output')?.textContent
+            ])
+        )""")
+        expected_displayed = {voice: f"{value}%" for voice, value in mixer_values.items()}
+        if displayed != expected_displayed:
+            failures.append("Per-voice mixer labels did not follow their sliders: " + repr(displayed))
+
         page.locator("#metronome-enabled").check()
         page.locator("#preview-button").click()
         metronome_ticks = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().metronomeTickCount")
@@ -108,6 +123,22 @@ try:
             diagnostics = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
             failures.append("Preview audio stayed silent or AudioContext did not run: " + repr(diagnostics))
 
+        mixer_diagnostics = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+        if mixer_diagnostics.get("voiceLevels") != mixer_values:
+            failures.append("Preview did not expose the selected SATB mixer levels: " + repr(mixer_diagnostics))
+        if mixer_diagnostics.get("voiceGainNodeCount") != 4:
+            failures.append("Preview did not route audio through four independent voice gains: " + repr(mixer_diagnostics))
+        if any(mixer_diagnostics.get("scheduledVoiceCounts", {}).get(voice, 0) <= 0 for voice in mixer_values):
+            failures.append("Not all four choir voices were scheduled through the mixer: " + repr(mixer_diagnostics))
+
+        # Change a channel while playback is active; its gain node must update without restarting.
+        page.locator('[data-voice-volume="Bass"]').evaluate(
+            "(input) => { input.value = '55'; input.dispatchEvent(new Event('input', {bubbles: true})); }"
+        )
+        live_mix = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+        if live_mix.get("appliedVoiceLevels", {}).get("Bass") != 55:
+            failures.append("Live fader movement did not update the active Bass channel: " + repr(live_mix))
+
         page.locator("#pause-button").click()
         page.locator("#export-video").click()
         try:
@@ -140,6 +171,11 @@ try:
             error = page.locator("#error-banner").inner_text() if page.locator("#error-banner").is_visible() else ""
             failures.append(f"Video export did not create a downloadable blob. Status={status!r}; error={error!r}")
 
+        page.locator("#reset-voice-mix").click()
+        reset_levels = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().voiceLevels")
+        if reset_levels != {voice: 100 for voice in ["Soprano", "Alto", "Tenor", "Bass"]}:
+            failures.append("Reset mixer did not restore all channels to 100%: " + repr(reset_levels))
+
         if page_errors:
             failures.append("Browser page errors: " + "; ".join(page_errors))
 
@@ -155,4 +191,4 @@ if failures:
         print(" - " + failure)
     raise SystemExit(1)
 
-print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, all four/solo voice presets worked, lyric and beat cues updated, Web Audio was non-silent, and the video followed both systems.")
+print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, all four/solo presets worked, the four independent mixer channels routed preview/video audio and updated live, lyric/beat cues updated, Web Audio was non-silent, and the video followed both systems.")

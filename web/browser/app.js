@@ -30,7 +30,10 @@ import JSZip from "jszip";
     videoUrl: null,
     videoSystemTrace: [],
     lastVoiceColorCounts: {},
-    lastMetronomeTicks: 0
+    lastMetronomeTicks: 0,
+    voiceGainNodes: {},
+    lastScheduledVoiceCounts: {},
+    lastAppliedVoiceLevels: {}
   };
 
   function canonicalVoice(name) {
@@ -649,6 +652,47 @@ import JSZip from "jszip";
       .filter((voice, index, list) => voice && availableVoices.has(voice) && list.indexOf(voice) === index);
   }
 
+  function voiceVolumeInput(voice) {
+    return document.querySelector('[data-voice-volume="' + voice + '"]');
+  }
+
+  function voiceLevel(voice) {
+    const raw = Number(voiceVolumeInput(voice)?.value ?? 100);
+    const safe = Number.isFinite(raw) ? Math.max(0, Math.min(150, raw)) : 100;
+    return safe / 100;
+  }
+
+  function currentVoiceLevels() {
+    return Object.fromEntries(SATB.map((voice) => [voice, Math.round(voiceLevel(voice) * 100)]));
+  }
+
+  function updateVoiceMixer() {
+    for (const voice of SATB) {
+      const input = voiceVolumeInput(voice);
+      if (!input) continue;
+      const percent = Math.round(voiceLevel(voice) * 100);
+      const output = input.closest(".mixer-channel")?.querySelector("output");
+      if (output) output.textContent = percent + "%";
+      state.lastAppliedVoiceLevels[voice] = percent;
+      const channel = state.voiceGainNodes[voice];
+      if (channel?.context === state.audioContext && state.audioContext?.state !== "closed") {
+        const now = state.audioContext.currentTime;
+        channel.node.gain.cancelScheduledValues(now);
+        channel.node.gain.setTargetAtTime(percent / 100, now, 0.02);
+      }
+    }
+  }
+
+  function ensureVoiceGainNode(context, voice) {
+    const cached = state.voiceGainNodes[voice];
+    if (cached?.context === context) return cached.node;
+    const node = context.createGain();
+    node.gain.value = voiceLevel(voice);
+    node.connect(ensureAudioBus(context).input);
+    state.voiceGainNodes[voice] = { context, node };
+    return node;
+  }
+
   function showError(message) {
     $("error-banner").textContent = message || "A apărut o eroare neașteptată.";
     $("error-banner").hidden = false;
@@ -942,6 +986,7 @@ import JSZip from "jszip";
     if (!state.audioContext || state.audioContext.state === "closed") {
       state.audioContext = new AudioContextClass();
       state.audioBus = null;
+      state.voiceGainNodes = {};
     }
     if (state.audioContext.state !== "running") {
       await state.audioContext.resume();
@@ -952,9 +997,11 @@ import JSZip from "jszip";
     return { context: state.audioContext, bus: ensureAudioBus(state.audioContext) };
   }
 
-  function scheduleTone(context, midiPitch, startAt, endAt, velocity) {
+  function scheduleTone(context, midiPitch, startAt, endAt, velocity, voice) {
     if (!Number.isFinite(midiPitch) || endAt <= startAt) return;
     const bus = ensureAudioBus(context);
+    const output = voice ? ensureVoiceGainNode(context, voice) : bus.input;
+    if (voice) state.lastScheduledVoiceCounts[voice] = (state.lastScheduledVoiceCounts[voice] || 0) + 1;
     const frequency = 440 * Math.pow(2, (midiPitch - 69) / 12);
     // Audible even through laptop speakers; the shared compressor controls chords.
     const partials = [{ ratio: 1, level: 0.24 }, { ratio: 2, level: 0.065 }, { ratio: 3, level: 0.022 }];
@@ -974,7 +1021,7 @@ import JSZip from "jszip";
       gain.gain.setValueAtTime(Math.max(0.0002, peak), releaseStart);
       gain.gain.exponentialRampToValueAtTime(0.0001, finish);
       oscillator.connect(gain);
-      gain.connect(bus.input);
+      gain.connect(output);
       oscillator.start(onset);
       oscillator.stop(finish + 0.02);
       state.activeNodes.push(oscillator, gain);
@@ -1066,10 +1113,11 @@ import JSZip from "jszip";
       showError("Partitura are prea multe evenimente pentru preview-ul browser în această versiune.");
       return;
     }
+    state.lastScheduledVoiceCounts = {};
     for (const event of selectedEvents) {
       const start = origin + secondsAtQuarter(event.start_q, tempos);
       const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
-      scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
+      scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82, event.voice);
     }
     const metronomeTicks = scheduleMetronome(context, origin, tempos);
 
@@ -1623,10 +1671,11 @@ import JSZip from "jszip";
       const origin = context.currentTime + 0.18;
       state.playbackStart = origin;
       state.playbackDuration = total;
+      state.lastScheduledVoiceCounts = {};
       for (const event of selectedEvents) {
         const start = origin + secondsAtQuarter(event.start_q, tempos);
         const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
-        scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
+        scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82, event.voice);
       }
       const metronomeTicks = scheduleMetronome(context, origin, tempos);
 
@@ -1823,6 +1872,15 @@ import JSZip from "jszip";
     $("offset-value").textContent = $("offset").value + " ms";
   });
 
+  document.querySelectorAll("[data-voice-volume]").forEach((input) => {
+    input.addEventListener("input", updateVoiceMixer);
+  });
+  $("reset-voice-mix").addEventListener("click", () => {
+    document.querySelectorAll("[data-voice-volume]").forEach((input) => { input.value = "100"; });
+    updateVoiceMixer();
+  });
+  updateVoiceMixer();
+
   window.__MIDI_MP4_DIAGNOSTICS__ = {
     snapshot: () => ({
       scoreLoaded: Boolean(state.score),
@@ -1833,6 +1891,10 @@ import JSZip from "jszip";
       voices: state.score?.voices_found ?? [],
       selectedVoices: selectedVoices(),
       voiceColorCounts: { ...state.lastVoiceColorCounts },
+      voiceLevels: currentVoiceLevels(),
+      appliedVoiceLevels: { ...state.lastAppliedVoiceLevels },
+      scheduledVoiceCounts: { ...state.lastScheduledVoiceCounts },
+      voiceGainNodeCount: Object.keys(state.voiceGainNodes).length,
       metronomeEnabled: Boolean($("metronome-enabled")?.checked),
       metronomeTickCount: state.lastMetronomeTicks,
       audioContextState: state.audioContext?.state ?? "not-created",
