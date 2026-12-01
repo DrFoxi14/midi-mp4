@@ -149,3 +149,56 @@ def test_midi_extensions_are_accepted_by_score_preparation(tmp_path):
         source = tmp_path / ("source" + suffix)
         source.write_bytes(b"MThd" + b"\x00" * 10)
         assert _prepare_musicxml(source, tmp_path / "work") == source
+
+
+def _multitrack_midi_bytes() -> bytes:
+    from io import BytesIO
+    import mido
+
+    midi = mido.MidiFile(type=1, ticks_per_beat=480)
+    for index, (voice, pitch) in enumerate(zip(
+        ("Soprano", "Alto", "Tenor", "Bass"),
+        (72, 67, 60, 48),
+    )):
+        track = mido.MidiTrack()
+        midi.tracks.append(track)
+        track.append(mido.MetaMessage("track_name", name=voice, time=0))
+        if index == 0:
+            track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(96), time=0))
+        track.append(mido.Message("program_change", channel=index, program=0, time=0))
+        track.append(mido.Message(
+            "note_on", channel=index, note=pitch, velocity=82, time=0
+        ))
+        track.append(mido.Message(
+            "note_off", channel=index, note=pitch, velocity=0, time=480
+        ))
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+    output = BytesIO()
+    midi.save(file=output)
+    return output.getvalue()
+
+
+def test_upload_parses_multitrack_midi_into_four_satb_parts(tmp_path, monkeypatch):
+    monkeypatch.setattr(main_module, "DATA_ROOT", tmp_path)
+    response = TestClient(main_module.app).post(
+        "/api/scores",
+        files={"file": ("four-voices.mid", _multitrack_midi_bytes(), "audio/midi")},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["source_name"] == "four-voices.mid"
+    assert result["voice_order"] == ["Soprano", "Alto", "Tenor", "Bass"]
+    assert set(result["part_names"]) == {"Soprano", "Alto", "Tenor", "Bass"}
+    assert result["note_count"] == 4
+    assert {note["pitch"] for note in result["notes"] if not note["is_rest"]} == {
+        72, 67, 60, 48
+    }
+
+    score_id = result["score_id"]
+    musicxml = TestClient(main_module.app).get(
+        f"/api/scores/{score_id}/musicxml"
+    )
+    assert musicxml.status_code == 200
+    assert b"score-partwise" in musicxml.content or b"score-timewise" in musicxml.content
