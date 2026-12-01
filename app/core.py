@@ -101,7 +101,7 @@ def canonical_voice(name: str) -> str | None:
 
 
 def _prepare_musicxml(source: Path, work_dir: Path) -> Path:
-    """Convert .mscz locally with MuseScore; preserve MusicXML as the browser source."""
+    """Prepare a source score; convert MSCZ via MuseScore and MIDI via music21."""
     suffix = source.suffix.lower()
     if suffix == ".mscz":
         binary = find_musescore()
