@@ -1247,7 +1247,7 @@ def download_voice_video_job(job_id: str) -> FileResponse:
         raise HTTPException(status_code=409, detail="Pachetul video pe voci nu este gata.")
     path = Path(job["path"])
     if not path.is_file():
-        raise HTTPException(status_code=410, detail="Pachetul video temporar nu mai există.")
+        raise HTTPException(status_code=410, detail="Pachetul video nu mai există în biblioteca locală.")
     return FileResponse(
         path,
         filename=job.get("filename", path.name),
