@@ -53,7 +53,7 @@ The launcher does not install Homebrew, FFmpeg, or MuseScore automatically. With
 
 The web interface now guides the user through four stages:
 
-1. **Import the score** (MSCZ, MusicXML, MXL, MIDI `.mid`/`.midi`; PDF/image only when OMR-SATB is configured). MIDI imports can lack lyrics and engraved notation layout.
+1. **Import the score** (MSCZ, MusicXML, MXL, MIDI `.mid`/`.midi`; PDF/image only when OMR-SATB is configured). MIDI imports can lack lyrics and engraved notation layout; reliable SATB splitting requires a separate MIDI track per voice, because a single polyphonic track cannot be assigned to Soprano/Alto/Tenor/Bass with certainty.
 2. **Check and mix**: inspect the score, set tempo, listen to the preview and adjust each part's fader. The fader value is a linear user level: 0% mutes a part, 50% halves its level, and 100% is the normal level.
 3. **Optional real vocal stems**: import rendered WAV stems from OpenUtau/DiffSinger. Parts without an imported stem use the local synthesized fallback.
 4. **Preview and export video**: choose a lead voice and either *selected voice only* or *lead + accompaniment*. When a single voice is selected, changing the voice no longer resets the accompaniment mode. Use **Listen to the video mix** before rendering: it generates the same local audio route and fader settings as the video export, so the mix can be checked before spending time on a render. The **Generate all videos per voice** action creates one ZIP with one isolated-part MP4/MOV for each detected voice. Each video uses an imported singing WAV when available; the ZIP manifest clearly identifies when a part had to fall back to the instrumental synth.
