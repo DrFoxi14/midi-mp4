@@ -113,7 +113,7 @@ The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note 
 
 ## Implemented
 
-- Import MusicXML `.musicxml`, `.xml`, compressed MusicXML `.mxl`, MIDI `.mid`/`.midi`, and MuseScore `.mscz` using the local MuseScore CLI for conversion. When OMR-SATB is configured locally, also import PDF scans and image files through its PDF/photo-to-MusicXML pipeline.
+- Import MusicXML `.musicxml`, `.xml`, compressed MusicXML `.mxl`, MIDI `.mid`/`.midi`, and MuseScore `.mscz`. MSCZ is converted with the local MuseScore CLI; MIDI is parsed with music21 and normalized to MusicXML. When OMR-SATB is configured locally, also import PDF scans and image files through its PDF/photo-to-MusicXML pipeline.
 - Parse notes, rests, durations, pitches, ties, measures and tempo-mark positions with music21.
 - Record original part order and apply SATB-name detection with an order-based fallback for common four-part exports.
 - Generate multitrack MIDI with independent Soprano, Alto, Tenor and Bass tracks; download the full file or individual voice files.
