@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
+  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, voiceVideoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
@@ -20,7 +20,7 @@
   function clearError() { errorBanner.hidden = true; errorBanner.textContent = ""; }
   function canExportVideo() {
     return Boolean(state.scoreId && state.health && state.health.video_export_available
-      && $("accept-reflowed").checked && !state.videoJobId);
+      && $("accept-reflowed").checked && !state.videoJobId && !state.voiceVideoJobId);
   }
   function updateVideoExportAvailability() {
     const button = $("export-video");
@@ -1501,16 +1501,18 @@
   }
 
   async function createVoiceVideoPack() {
-    if (!state.scoreId) return;
+    if (!state.scoreId || state.voiceVideoJobId) return;
     if (!$("accept-reflowed").checked) {
       $("voice-video-pack-status").textContent = "Bifează mai întâi confirmarea privind rearanjarea partiturii.";
       return;
     }
     const button = $("export-voice-videos");
     const scoreId = state.scoreId;
+    $("voice-video-pack-download").hidden = true;
+    $("voice-video-progress").value = 0;
     button.disabled = true;
-    button.textContent = "Se randează…";
-    $("voice-video-pack-status").textContent = "Generez câte un clip izolat pentru fiecare voce și le adun într-un ZIP. Durata depinde de partitură și de rezoluție.";
+    button.textContent = "Se pregătește…";
+    $("voice-video-pack-status").textContent = "Pornesc randarea locală pentru fiecare voce.";
     try {
       const response = await fetch("/api/scores/" + encodeURIComponent(scoreId) + "/voice-video-pack", {
         method: "POST",
@@ -1523,26 +1525,60 @@
           volume_by_voice: volumeMapFor("video")
         })
       });
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(error.detail || "Nu am putut genera videoclipurile pe voci.");
-      }
-      const blob = await response.blob();
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      const title = (state.score?.title || "partitura").replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "partitura";
-      link.href = href;
-      link.download = title + "-voice-videos.zip";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(href), 30000);
-      $("voice-video-pack-status").textContent = "Gata. ZIP-ul conține un videoclip izolat pentru fiecare voce detectată și manifestul cu sursa audio folosită.";
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || "Nu am putut porni randarea videoclipurilor pe voci.");
+      state.voiceVideoJobId = result.job_id;
+      $("new-score").disabled = true;
+      button.textContent = "Se randează…";
+      $("voice-video-pack-status").textContent = "Job pornit. Poți urmări progresul fiecărei voci aici.";
+      updateVideoExportAvailability();
+      pollVoiceVideoPackJob();
     } catch (err) {
       $("voice-video-pack-status").textContent = err.message || String(err);
-    } finally {
       button.textContent = "↓ Generează toate videoclipurile pe voci";
       updateVideoExportAvailability();
+    }
+  }
+
+  async function pollVoiceVideoPackJob() {
+    const jobId = state.voiceVideoJobId;
+    if (!jobId) return;
+    try {
+      const response = await fetch("/api/voice-video-jobs/" + encodeURIComponent(jobId));
+      const job = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(job.detail || "Nu pot citi progresul videoclipurilor pe voci.");
+      const percent = Math.round(Number(job.progress || 0) * 100);
+      $("voice-video-progress").value = percent;
+      $("voice-video-pack-status").textContent = percent + "% · " + (job.message || "Se procesează…");
+
+      if (job.status === "completed") {
+        state.voiceVideoJobId = null;
+        $("new-score").disabled = false;
+        $("export-voice-videos").textContent = "↓ Generează toate videoclipurile pe voci";
+        const link = $("voice-video-pack-download");
+        link.href = job.download_url;
+        link.download = job.filename || "voice-videos.zip";
+        link.hidden = false;
+        link.textContent = "↓ Descarcă ZIP-ul cu videoclipurile";
+        $("voice-video-progress").value = 100;
+        $("voice-video-pack-status").textContent = "Gata. ZIP-ul conține un clip izolat pentru fiecare voce și manifestul cu sursa audio folosită.";
+        updateVideoExportAvailability();
+        return;
+      }
+
+      if (job.status === "failed") {
+        state.voiceVideoJobId = null;
+        $("new-score").disabled = false;
+        $("export-voice-videos").textContent = "↻ Încearcă din nou";
+        $("voice-video-pack-status").textContent = job.error || job.message || "Randarea videoclipurilor pe voci a eșuat.";
+        updateVideoExportAvailability();
+        return;
+      }
+
+      window.setTimeout(() => pollVoiceVideoPackJob(), 1000);
+    } catch (err) {
+      $("voice-video-pack-status").textContent = (err.message || String(err)) + " Reîncerc verificarea progresului…";
+      window.setTimeout(() => pollVoiceVideoPackJob(), 2500);
     }
   }
 
