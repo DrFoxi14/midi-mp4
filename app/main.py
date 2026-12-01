@@ -30,7 +30,7 @@ DATA_ROOT = Path(os.environ.get("MIDI_MP4_DATA_DIR", str(Path.home() / ".local" 
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_SOUNDFONT_BYTES = 512 * 1024 * 1024
-DIRECT_EXTENSIONS = {".musicxml", ".xml", ".mxl", ".mscz"}
+DIRECT_EXTENSIONS = {".musicxml", ".xml", ".mxl", ".mscz", ".mid", ".midi"}
 OMR_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 ALLOWED_EXTENSIONS = DIRECT_EXTENSIONS | OMR_EXTENSIONS
 
@@ -622,7 +622,7 @@ async def upload_score(file: UploadFile = File(...)) -> dict:
     original_name = Path(file.filename or "score.musicxml").name
     ext = Path(original_name).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="Format nesuportat. Folosește MusicXML/MXL/MSCZ sau PDF/imagine dacă OMR-SATB este configurat local.")
+        raise HTTPException(status_code=415, detail="Format nesuportat. Folosește MSCZ, MusicXML, MXL, MIDI (.mid/.midi) sau PDF/imagine dacă OMR-SATB este configurat local.")
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Fișierul încărcat este gol.")
