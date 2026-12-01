@@ -67,6 +67,9 @@ try:
         selected = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().selectedVoices")
         if len(selected or []) != 4:
             failures.append("Full choir preset did not select all four voices: " + repr(selected))
+        color_counts = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().voiceColorCounts")
+        if not color_counts or any(color_counts.get(voice, 0) < 4 for voice in ["Soprano", "Alto", "Tenor", "Bass"]):
+            failures.append("Score notes were not color-mapped for all SATB voices: " + repr(color_counts))
 
         page.locator("#preview-button").click()
         try:
