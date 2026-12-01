@@ -33,7 +33,7 @@
   }
   function setBusy(busy, text) {
     $("browse").disabled = busy;
-    $("new-score").disabled = busy || Boolean(state.videoJobId);
+    $("new-score").disabled = busy || Boolean(state.videoJobId) || Boolean(state.voiceVideoJobId);
     const videoButton = $("export-video");
     if (videoButton) videoButton.disabled = busy || !canExportVideo();
     const voiceVideoButton = $("export-voice-videos");
