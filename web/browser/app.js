@@ -15,6 +15,7 @@ import JSZip from "jszip";
     score: null,
     osmd: null,
     audioContext: null,
+    audioBus: null,
     activeNodes: [],
     animationFrame: 0,
     playbackStart: 0,
@@ -701,27 +702,77 @@ import JSZip from "jszip";
     $("cursor-label").textContent = "Cursor: oprit";
   }
 
+  function ensureAudioBus(context) {
+    if (state.audioBus && state.audioBus.context === context) return state.audioBus;
+    const input = context.createGain();
+    const analyser = context.createAnalyser();
+    const compressor = context.createDynamicsCompressor();
+    input.gain.value = 0.92;
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.12;
+    compressor.threshold.value = -18;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.004;
+    compressor.release.value = 0.16;
+    input.connect(analyser);
+    analyser.connect(compressor);
+    compressor.connect(context.destination);
+    state.audioBus = { context, input, analyser, compressor };
+    return state.audioBus;
+  }
+
+  function audioRms() {
+    const analyser = state.audioBus?.analyser;
+    if (!analyser) return 0;
+    const samples = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    return Math.sqrt(sum / samples.length);
+  }
+
+  async function ensureAudioContext() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) throw new Error("Acest browser nu oferă Web Audio API.");
+    if (!state.audioContext || state.audioContext.state === "closed") {
+      state.audioContext = new AudioContextClass();
+      state.audioBus = null;
+    }
+    if (state.audioContext.state !== "running") {
+      await state.audioContext.resume();
+    }
+    if (state.audioContext.state !== "running") {
+      throw new Error("Motorul audio nu a pornit. Verifică ieșirea audio și permisiunile browserului, apoi apasă din nou Preview.");
+    }
+    return { context: state.audioContext, bus: ensureAudioBus(state.audioContext) };
+  }
+
   function scheduleTone(context, midiPitch, startAt, endAt, velocity) {
-    if (endAt <= startAt) return;
+    if (!Number.isFinite(midiPitch) || endAt <= startAt) return;
+    const bus = ensureAudioBus(context);
     const frequency = 440 * Math.pow(2, (midiPitch - 69) / 12);
-    const partials = [{ ratio: 1, level: 0.075 }, { ratio: 2, level: 0.022 }, { ratio: 3, level: 0.009 }];
+    // Audible even through laptop speakers; the shared compressor controls chords.
+    const partials = [{ ratio: 1, level: 0.24 }, { ratio: 2, level: 0.065 }, { ratio: 3, level: 0.022 }];
     for (const partial of partials) {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       oscillator.type = "sine";
       oscillator.frequency.value = frequency * partial.ratio;
-      const onset = Math.max(context.currentTime + 0.005, startAt);
-      const finish = Math.max(onset + 0.035, endAt);
-      const peak = partial.level * Math.min(1, Math.max(0.2, velocity));
+      const onset = Math.max(context.currentTime + 0.008, startAt);
+      const finish = Math.max(onset + 0.055, endAt);
+      const peak = partial.level * Math.min(1, Math.max(0.25, velocity));
+      const attackEnd = onset + Math.min(0.025, (finish - onset) / 3);
+      const releaseStart = Math.max(attackEnd + 0.005, finish - 0.055);
+      gain.gain.cancelScheduledValues(context.currentTime);
       gain.gain.setValueAtTime(0.0001, onset);
-      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), onset + Math.min(0.018, (finish - onset) / 3));
-      gain.gain.setValueAtTime(Math.max(0.0002, peak), Math.max(onset + 0.02, finish - 0.045));
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), attackEnd);
+      gain.gain.setValueAtTime(Math.max(0.0002, peak), releaseStart);
       gain.gain.exponentialRampToValueAtTime(0.0001, finish);
       oscillator.connect(gain);
-      gain.connect(context.destination);
-      if (state.captureDestination) gain.connect(state.captureDestination);
+      gain.connect(bus.input);
       oscillator.start(onset);
-      oscillator.stop(finish + 0.01);
+      oscillator.stop(finish + 0.02);
       state.activeNodes.push(oscillator, gain);
     }
   }
@@ -735,14 +786,15 @@ import JSZip from "jszip";
     }
     clearError();
     stopPlayback();
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) {
-      showError("Acest browser nu oferă Web Audio API.");
+    let context;
+    try {
+      const audio = await ensureAudioContext();
+      context = audio.context;
+    } catch (error) {
+      showError(error.message || String(error));
+      $("piano-status").textContent = "Audio indisponibil: " + (error.message || String(error));
       return;
     }
-    state.audioContext = state.audioContext || new AudioContextClass();
-    await state.audioContext.resume();
-    const context = state.audioContext;
     const tempos = scaleTempos(state.score.tempos, Number($("tempo").value));
     const total = secondsAtQuarter(state.score.total_quarters, tempos);
     const offsetSeconds = Number($("offset").value) / 1000;
@@ -752,6 +804,11 @@ import JSZip from "jszip";
     }
     const origin = context.currentTime + 0.12;
     const selectedEvents = collapseTies(state.score.notes).filter((event) => voices.includes(event.voice));
+    if (!selectedEvents.length) {
+      showError("Vocile selectate nu conțin note MIDI valide.");
+      $("piano-status").textContent = "Nu există note pentru preview.";
+      return;
+    }
     if (selectedEvents.length > 50000) {
       showError("Partitura are prea multe evenimente pentru preview-ul browser în această versiune.");
       return;
@@ -795,7 +852,7 @@ import JSZip from "jszip";
       state.animationFrame = requestAnimationFrame(update);
     };
     state.animationFrame = requestAnimationFrame(update);
-    $("piano-status").textContent = "Preview sintetizat local · " + voices.join(", ");
+    $("piano-status").textContent = "Audio activ · " + selectedEvents.length + " note · " + voices.join(", ");
   }
 
 
@@ -804,8 +861,13 @@ import JSZip from "jszip";
     if (!svg) throw new Error("Partitura nu este randată; importă din nou fișierul.");
     const clone = svg.cloneNode(true);
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    if (!clone.getAttribute("width")) clone.setAttribute("width", String(svg.getBoundingClientRect().width));
-    if (!clone.getAttribute("height")) clone.setAttribute("height", String(svg.getBoundingClientRect().height));
+    const bounds = svg.getBoundingClientRect();
+    const pixelWidth = Math.max(1, Math.ceil(bounds.width * 2));
+    const pixelHeight = Math.max(1, Math.ceil(bounds.height * 2));
+    const viewBox = clone.getAttribute("viewBox");
+    clone.setAttribute("width", String(pixelWidth));
+    clone.setAttribute("height", String(pixelHeight));
+    if (!viewBox) clone.setAttribute("viewBox", "0 0 " + pixelWidth + " " + pixelHeight);
     const source = new XMLSerializer().serializeToString(clone);
     const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
     const image = new Image();
@@ -850,12 +912,6 @@ import JSZip from "jszip";
       return;
     }
 
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) {
-      showError("Acest browser nu oferă Web Audio API pentru pista audio a videoclipului.");
-      return;
-    }
-
     const button = $("export-video");
     const status = $("video-status");
     const progress = $("video-progress");
@@ -874,12 +930,13 @@ import JSZip from "jszip";
     let stopAnimation = false;
 
     try {
-      state.audioContext = state.audioContext || new AudioContextClass();
-      await state.audioContext.resume();
-      const context = state.audioContext;
+      const audio = await ensureAudioContext();
+      const context = audio.context;
+      const bus = audio.bus;
       const tempos = scaleTempos(state.score.tempos, Number($("tempo").value));
       const total = secondsAtQuarter(state.score.total_quarters, tempos);
       const offsetSeconds = Number($("offset").value) / 1000;
+      if (!(total > 0)) throw new Error("Nu am putut calcula durata partiturii pentru export video.");
       if (total > 900) throw new Error("Exportul video din browser este limitat la 15 minute.");
       const selectedEvents = collapseTies(state.score.notes).filter((event) => voices.includes(event.voice));
       if (!selectedEvents.length) throw new Error("Nu există note pentru vocile selectate.");
@@ -938,22 +995,42 @@ import JSZip from "jszip";
 
       canvasStream = canvas.captureStream(30);
       audioDestination = context.createMediaStreamDestination();
+      bus.compressor.connect(audioDestination);
       state.captureDestination = audioDestination;
       for (const track of audioDestination.stream.getAudioTracks()) canvasStream.addTrack(track);
 
       const mimeCandidates = [
+        "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+        "video/mp4;codecs=avc1.4D401E,mp4a.40.2",
         "video/mp4",
         "video/webm;codecs=vp9,opus",
         "video/webm;codecs=vp8,opus",
         "video/webm"
       ];
-      const supportedMime = mimeCandidates.find((mime) => MediaRecorder.isTypeSupported?.(mime));
-      if (!supportedMime) throw new Error("Browserul nu declară suport pentru MP4 sau WebM prin MediaRecorder.");
-      recorder = new MediaRecorder(canvasStream, {
-        mimeType: supportedMime,
-        videoBitsPerSecond: 8_000_000,
-        audioBitsPerSecond: 192_000
-      });
+      const mimeChecks = typeof MediaRecorder.isTypeSupported === "function";
+      const availableMimes = mimeChecks
+        ? mimeCandidates.filter((mime) => MediaRecorder.isTypeSupported(mime))
+        : ["video/mp4", "video/webm"];
+      const attempts = [...availableMimes, null];
+      let recorderError = null;
+      for (const mime of attempts) {
+        try {
+          const options = {
+            videoBitsPerSecond: 6_000_000,
+            audioBitsPerSecond: 192_000
+          };
+          if (mime) options.mimeType = mime;
+          recorder = new MediaRecorder(canvasStream, options);
+          break;
+        } catch (error) {
+          recorderError = error;
+        }
+      }
+      if (!recorder) {
+        throw new Error("Nu am putut porni MediaRecorder. Formate detectate: "
+          + (availableMimes.join(", ") || "niciunul") + ". "
+          + (recorderError?.message || "Verifică versiunea browserului."));
+      }
       state.videoRecorder = recorder;
       const chunks = [];
       const stopped = new Promise((resolve, reject) => {
@@ -970,7 +1047,7 @@ import JSZip from "jszip";
       state.osmd.cursor?.show?.();
       state.osmd.cursor?.update?.();
       drawFrame(0);
-      recorder.start(250);
+      recorder.start(1000);
       const origin = context.currentTime + 0.18;
       state.playbackStart = origin;
       state.playbackDuration = total;
@@ -980,7 +1057,7 @@ import JSZip from "jszip";
         scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
       }
 
-      status.textContent = "Înregistrez partitura și audio-ul în timp real. Lasă pagina deschisă și vizibilă.";
+      status.textContent = "Înregistrez " + selectedEvents.length + " note · audio " + context.state + " · " + recorder.mimeType + ". Lasă pagina deschisă și vizibilă.";
       await new Promise((resolve) => {
         const frame = () => {
           if (stopAnimation) return resolve();
@@ -1016,6 +1093,7 @@ import JSZip from "jszip";
       cancelAnimationFrame(state.animationFrame);
       state.animationFrame = 0;
       state.captureDestination = null;
+      try { state.audioBus?.compressor?.disconnect(audioDestination); } catch (_) {}
       state.videoRecorder = null;
       state.videoRecording = false;
       for (const node of state.activeNodes) {
@@ -1096,8 +1174,18 @@ import JSZip from "jszip";
       $("file-input").click();
     }
   });
-  $("preview-button").addEventListener("click", playPreview);
-  $("export-video").addEventListener("click", exportScoreVideo);
+  $("preview-button").addEventListener("click", () => {
+    playPreview().catch((error) => {
+      showError(error.message || String(error));
+      $("piano-status").textContent = "Preview eșuat: " + (error.message || String(error));
+    });
+  });
+  $("export-video").addEventListener("click", () => {
+    exportScoreVideo().catch((error) => {
+      showError(error.message || String(error));
+      $("video-status").textContent = "Export eșuat: " + (error.message || String(error));
+    });
+  });
   $("pause-button").addEventListener("click", stopPlayback);
   $("download-midi").addEventListener("click", () => downloadMidi("all"));
   document.querySelectorAll("[data-midi-voice]").forEach((button) => {
@@ -1123,6 +1211,22 @@ import JSZip from "jszip";
   $("offset").addEventListener("input", () => {
     $("offset-value").textContent = $("offset").value + " ms";
   });
+
+  window.__MIDI_MP4_DIAGNOSTICS__ = {
+    snapshot: () => ({
+      scoreLoaded: Boolean(state.score),
+      totalQuarters: state.score?.total_quarters ?? 0,
+      noteCount: state.score?.note_count ?? 0,
+      voices: state.score?.voices_found ?? [],
+      selectedVoices: selectedVoices(),
+      audioContextState: state.audioContext?.state ?? "not-created",
+      audioRms: audioRms(),
+      activeAudioNodes: state.activeNodes.length,
+      videoRecording: state.videoRecording,
+      videoMime: state.videoRecorder?.mimeType ?? "",
+      videoUrlReady: Boolean(state.videoUrl)
+    })
+  };
 
   window.addEventListener("beforeunload", () => {
     stopPlayback();
