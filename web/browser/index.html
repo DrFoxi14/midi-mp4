@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="MIDI-MP4 Browser Studio — partitură SATB, mixer independent, MIDI și preview audio, procesate local în browser.">
+  <meta name="description" content="MIDI-MP4 Browser Studio — partitură SATB, mixer individual cu panoramare stereo și salvare locală, MIDI și preview audio.">
   <title>MIDI-MP4 — Browser Studio</title>
   <link rel="stylesheet" href="./assets/styles.css">
   <script src="./vendor/osmd.js" defer></script>
-  <script src="./assets/app.js?v=20261201-satb-mixer-04" defer></script>
+  <script src="./assets/app.js?v=20261201-stereo-memory-05" defer></script>
 </head>
 <body>
 <header class="topbar">
@@ -97,26 +97,39 @@
         <label class="voice-chip tenor"><input type="checkbox" value="Tenor" checked> Tenor</label>
         <label class="voice-chip bass"><input type="checkbox" value="Bass" checked> Bass</label>
       </div>
-      <section class="voice-mixer" aria-label="Mixer de volum SATB">
+      <section class="voice-mixer" aria-label="Mixer SATB cu volum și panoramare stereo">
         <div class="mixer-heading">
-          <div><span class="mixer-kicker">MIXER SATB</span><strong>Volum independent pentru fiecare voce</strong></div>
-          <button id="reset-voice-mix" class="button button-quiet mixer-reset" type="button">Resetează</button>
+          <div><span class="mixer-kicker">MIXER SATB</span><strong>Volum și poziție stereo per voce</strong></div>
+          <button id="reset-voice-mix" class="button button-quiet mixer-reset" type="button">Resetează mixul</button>
         </div>
         <div class="mixer-channels">
-          <label class="mixer-channel soprano">
-            <span>Soprano</span><input type="range" min="0" max="150" step="1" value="100" data-voice-volume="Soprano" aria-label="Volum Soprano"><output>100%</output>
-          </label>
-          <label class="mixer-channel alto">
-            <span>Alto</span><input type="range" min="0" max="150" step="1" value="100" data-voice-volume="Alto" aria-label="Volum Alto"><output>100%</output>
-          </label>
-          <label class="mixer-channel tenor">
-            <span>Tenor</span><input type="range" min="0" max="150" step="1" value="100" data-voice-volume="Tenor" aria-label="Volum Tenor"><output>100%</output>
-          </label>
-          <label class="mixer-channel bass">
-            <span>Bas</span><input type="range" min="0" max="150" step="1" value="100" data-voice-volume="Bass" aria-label="Volum Bas"><output>100%</output>
-          </label>
+          <div class="mixer-channel soprano">
+            <div class="mixer-value-row"><label for="mix-volume-soprano">Soprano</label><output data-voice-volume-output="Soprano">100%</output></div>
+            <input id="mix-volume-soprano" type="range" min="0" max="150" step="1" value="100" data-voice-volume="Soprano" aria-label="Volum Soprano">
+            <div class="mixer-value-row mixer-pan-label"><span>Pan stereo</span><output data-voice-pan-output="Soprano">Centru</output></div>
+            <input type="range" min="-100" max="100" step="1" value="0" data-voice-pan="Soprano" aria-label="Panoramare Soprano">
+          </div>
+          <div class="mixer-channel alto">
+            <div class="mixer-value-row"><label for="mix-volume-alto">Alto</label><output data-voice-volume-output="Alto">100%</output></div>
+            <input id="mix-volume-alto" type="range" min="0" max="150" step="1" value="100" data-voice-volume="Alto" aria-label="Volum Alto">
+            <div class="mixer-value-row mixer-pan-label"><span>Pan stereo</span><output data-voice-pan-output="Alto">Centru</output></div>
+            <input type="range" min="-100" max="100" step="1" value="0" data-voice-pan="Alto" aria-label="Panoramare Alto">
+          </div>
+          <div class="mixer-channel tenor">
+            <div class="mixer-value-row"><label for="mix-volume-tenor">Tenor</label><output data-voice-volume-output="Tenor">100%</output></div>
+            <input id="mix-volume-tenor" type="range" min="0" max="150" step="1" value="100" data-voice-volume="Tenor" aria-label="Volum Tenor">
+            <div class="mixer-value-row mixer-pan-label"><span>Pan stereo</span><output data-voice-pan-output="Tenor">Centru</output></div>
+            <input type="range" min="-100" max="100" step="1" value="0" data-voice-pan="Tenor" aria-label="Panoramare Tenor">
+          </div>
+          <div class="mixer-channel bass">
+            <div class="mixer-value-row"><label for="mix-volume-bass">Bas</label><output data-voice-volume-output="Bass">100%</output></div>
+            <input id="mix-volume-bass" type="range" min="0" max="150" step="1" value="100" data-voice-volume="Bass" aria-label="Volum Bas">
+            <div class="mixer-value-row mixer-pan-label"><span>Pan stereo</span><output data-voice-pan-output="Bass">Centru</output></div>
+            <input type="range" min="-100" max="100" step="1" value="0" data-voice-pan="Bass" aria-label="Panoramare Bas">
+          </div>
         </div>
-        <p class="mixer-help">100% = nivel normal · 0% = mut · 150% = amplificare. Se aplică live în preview și în sunetul videoclipului; MIDI-ul exportat rămâne neschimbat.</p>
+        <p class="mixer-help">Volum: 0–150%. Pan: stânga 100 ← centru → dreapta 100. Aceleași setări se aplică în preview și video și se memorează separat pentru fiecare MusicXML pe acest dispozitiv.</p>
+        <p id="mixer-save-status" class="mixer-save-status" role="status" aria-live="polite">Mixul se salvează local pentru fiecare partitură.</p>
       </section>
       <label class="metronome-toggle">
         <input id="metronome-enabled" type="checkbox">
@@ -190,7 +203,7 @@
       <span class="privacy-icon">⌂</span>
       <div><strong>Procesare 100% în browser.</strong><p>Partitura rămâne pe dispozitiv. Pagina nu trimite fișiere către un backend și nu cere chei API.</p></div>
     </section>
-    <p class="version-text">MIDI-MP4 · BROWSER BUILD 0.4.0</p>
+    <p class="version-text">MIDI-MP4 · BROWSER BUILD 0.5.0</p>
   </aside>
 </main>
 </body>
