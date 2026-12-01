@@ -417,18 +417,15 @@ def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any
         "progress": 0.01,
         "message": "Pregătesc exportul separat pe voci.",
     })
-    work_dir: Path | None = None
     try:
         record = get_score(score_id)
         exports_dir = record.directory / "exports"
         exports_dir.mkdir(parents=True, exist_ok=True)
-        work_dir = exports_dir / (".voice-video-job-" + job_id)
-        work_dir.mkdir(parents=False, exist_ok=False)
         safe_title = "".join(
             ch for ch in record.score.title if ch.isalnum() or ch in " -_"
         ).strip().replace(" ", "_")[:80] or "partitura"
         filename = f"{safe_title}-voice-videos-{job_id[:8]}.zip"
-        output_path = work_dir / filename
+        output_path = exports_dir / filename
 
         def update_progress(value: float, message: str) -> None:
             job["progress"] = max(0.0, min(1.0, float(value)))
@@ -457,8 +454,6 @@ def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any
             "message": str(exc),
             "error": str(exc),
         })
-        if work_dir is not None:
-            shutil.rmtree(work_dir, ignore_errors=True)
     except Exception as exc:
         message = "Generarea videoclipurilor pe voci a eșuat din cauza unei erori interne."
         job.update({
@@ -467,13 +462,6 @@ def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any
             "message": message,
             "error": str(exc)[:1000],
         })
-        if work_dir is not None:
-            shutil.rmtree(work_dir, ignore_errors=True)
-
-
-def _cleanup_voice_video_job(job_id: str, work_dir: Path) -> None:
-    shutil.rmtree(work_dir, ignore_errors=True)
-    voice_video_jobs.pop(job_id, None)
 
 
 @app.get("/", include_in_schema=False)
@@ -1264,7 +1252,6 @@ def download_voice_video_job(job_id: str) -> FileResponse:
         path,
         filename=job.get("filename", path.name),
         media_type="application/zip",
-        background=BackgroundTask(_cleanup_voice_video_job, job_id, path.parent),
     )
 
 class AudioExportError(RuntimeError):
