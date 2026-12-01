@@ -23,6 +23,8 @@ from app.vocals import (
     mix_vocal_audio, validate_vocal_wav, vocal_engine_status,
     vocal_stem_metadata_path, vocal_stem_path, voice_slug,
 )
+from app.romanian_singing import build_romanian_ustx, romanian_singing_status
+from app.openutau import launch_project as launch_openutau_project, openutau_status
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -496,6 +498,8 @@ def health() -> dict:
         "video_export_available": all(dependencies.values()),
         "video_export": "available" if all(dependencies.values()) else "missing-local-dependencies",
         "vocal_synthesis": vocal_engine_status(),
+        "romanian_singing": romanian_singing_status(),
+        "openutau": openutau_status(),
     }
 
 
@@ -1358,11 +1362,14 @@ def _write_openutau_project_zip(
     record: ScoreRecord,
     archive_path: Path,
     reference_bpm: float,
+    male_singer_id: str,
+    female_singer_id: str,
 ) -> None:
-    """Package a lyric-bearing MusicXML score and per-part MIDI for OpenUtau."""
+    """Package a Romanian, syllable-aligned DiffSinger USTX project and source assets."""
     xml_path = Path(record.score.musicxml_path)
     if not xml_path.is_file() or xml_path.stat().st_size == 0:
         raise ValueError("MusicXML-ul normalizat nu mai există. Reimportă partitura.")
+
     voices = [
         voice for voice in (record.score.voice_order or list(record.score.part_names))
         if voice in record.score.part_names
@@ -1370,50 +1377,131 @@ def _write_openutau_project_zip(
     safe_title = "".join(
         ch for ch in record.score.title if ch.isascii() and (ch.isalnum() or ch in " -_")
     ).strip().replace(" ", "_")[:80] or "score"
-    readme = f"""# Proiect vocal pentru OpenUtau / DiffSinger
+
+    # Preserve the pre-existing MIDI/MusicXML handoff for API clients that have
+    # not selected singers yet. The browser's Romanian USTX path supplies both IDs.
+    if not male_singer_id and not female_singer_id:
+        legacy_readme = f"""# Proiect MIDI-MP4 pentru OpenUtau
 
 Partitură: {record.score.title}
-Tempo MIDI de referință: {float(reference_bpm):g} BPM
+Tempo de referință: {float(reference_bpm):g} BPM
 
-## Ce conține pachetul
+Această arhivă conține MusicXML și MIDI multitrack / per-voce pentru editare manuală în OpenUtau.
 
-- `{safe_title}.musicxml`: partitura MusicXML normalizată. Dacă sursa conține versuri, acestea sunt păstrate pe cât permite conversia MusicXML.
+1. Deschide MusicXML sau MIDI în OpenUtau.
+2. Alege manual un voicebank/singer compatibil pentru fiecare partidă.
+3. Completează sau verifică versurile și fonemele, apoi exportă pistele WAV la {float(reference_bpm):g} BPM.
+4. Importă WAV-urile în MIDI-MP4 pentru mixaj și export video.
+
+Pentru generarea automată a unui proiect vocal românesc USTX, selectează în interfața MIDI-MP4 atât voicebank-ul feminin, cât și pe cel masculin. Această arhivă de compatibilitate nu conține USTX românesc deoarece nu au fost selectate voicebank-uri.
+"""
+        manifest = {
+            "title": record.score.title,
+            "reference_bpm": float(reference_bpm),
+            "source_musicxml": f"{safe_title}.musicxml",
+            "voices": voices,
+            "midi_files": {voice: f"MIDI/{voice_slug(voice)}.mid" for voice in voices},
+            "ustx_project": None,
+            "notes": "Legacy MusicXML/MIDI handoff. Set both male_singer_id and female_singer_id to generate a Romanian USTX project.",
+        }
+        with zipfile.ZipFile(archive_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
+            archive.write(xml_path, f"{safe_title}.musicxml")
+            archive.writestr("MIDI/SATB.mid", make_midi_bytes(record.score, reference_bpm, "all"))
+            for voice in voices:
+                archive.writestr(
+                    f"MIDI/{voice_slug(voice)}.mid",
+                    make_midi_bytes(record.score, reference_bpm, voice),
+                )
+            archive.writestr("README-OpenUtau.md", legacy_readme)
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        return
+
+    if not male_singer_id or not female_singer_id:
+        raise ValueError("Selectează atât voicebank-ul feminin, cât și voicebank-ul masculin pentru proiectul vocal românesc.")
+
+    project_path = archive_path.parent / f"{safe_title}-Romanian-SATB.ustx"
+    report = build_romanian_ustx(
+        record.score,
+        project_path,
+        reference_bpm,
+        male_singer_id=male_singer_id,
+        female_singer_id=female_singer_id,
+    )
+    readme = f"""# Proiect coral românesc — MIDI-MP4 / OpenUtau / DiffSinger
+
+Partitură: {record.score.title}
+Tempo de referință: {float(reference_bpm):g} BPM
+
+## Conținutul arhivei
+
+- `{safe_title}-Romanian-SATB.ustx`: proiect OpenUtau cu toate vocile, versurile păstrate pe note și indicații fonetice românești.
+- `{safe_title}.musicxml`: sursa MusicXML normalizată.
 - `MIDI/SATB.mid`: toate partidele într-un fișier MIDI multitrack.
-- `MIDI/<voce>.mid`: MIDI separat pentru fiecare voce detectată.
-- `manifest.json`: maparea vocilor și setările exportului.
+- `MIDI/<voce>.mid`: MIDI separat pentru fiecare partidă.
+- `romanian-singing-report.json`: vocile selectate, notele mapate și aproximările fonetice detectate.
 
-## Cum obții voci cântate realiste
+## Configurația vocală
 
-1. Instalează OpenUtau din https://www.openutau.com/ și adaugă voicebank-uri/singers compatibile. Proiectul nu include modele vocale și nu descarcă automat voicebank-uri.
-2. Deschide fișierul MusicXML în OpenUtau. OpenUtau suportă importul MusicXML; MIDI-urile separate sunt alternative dacă importul partiturii nu mapează corect o voce.
-3. Alege un singer pentru fiecare track și un phonemizer potrivit limbii voicebank-ului. DiffSinger necesită voicebank și vocoder compatibile. Versurile trebuie să existe în partitură; dacă lipsesc, adaugă silabe/vocale în OpenUtau înainte de randare.
-4. Setează tempo-ul proiectului la exact {float(reference_bpm):g} BPM și folosește File > Export Audio > Export wav Files pentru a randa fiecare track separat. Exportul audio WAV pe track-uri este descris în ghidul OpenUtau: https://www.openutau.com/Getting-Started/.
-5. Pune fișierele WAV separate într-un singur ZIP. Numele fiecărui WAV trebuie să includă numele partidei, de exemplu `OpenUtau-Soprano.wav`, `Concert-Alto.wav`, `Tenor.wav` sau `Bass.wav`. Nu include un mixdown complet drept una dintre partide.
-6. În MIDI-MP4, selectează ZIP-ul în secțiunea „Voci realiste” și apasă „Importă WAV / ZIP”. Aplicația validează toate pistele potrivite înainte de a le activa; dacă un WAV este invalid, importul este anulat integral. Poți importa și o singură voce WAV folosind selectorul de voce.
-7. Exporturile audio/video și pachetele de repetiție folosesc stem-urile importate; vocile fără stem rămân pe sintetizatorul local.
+Soprano și Alto folosesc voicebank-ul feminin selectat.
+Tenor și Bass folosesc voicebank-ul masculin selectat.
 
-## Limite
+- Voicebank feminin: {report["banks"].get("Soprano", report["banks"].get("Alto", "—"))}
+- Mod feminin: {report["bank_modes"].get("Soprano", report["bank_modes"].get("Alto", "—"))}
+- Voicebank masculin: {report["banks"].get("Tenor", report["banks"].get("Bass", "—"))}
+- Mod masculin: {report["bank_modes"].get("Tenor", report["bank_modes"].get("Bass", "—"))}
 
-OpenUtau este un editor/render de voci extern, nu un serviciu headless integrat în MIDI-MP4. Aplicația nu pretinde că generează automat o voce neurală fără un model/singer instalat. Calitatea, limba și licența audio depind de voicebank-ul ales. Verifică licența fiecărui voicebank înainte de distribuirea rezultatului.
+## Alinierea versurilor cu notele
+
+Fiecare eveniment din partitură este exportat cu poziția și durata sa muzicală exactă în tick-uri USTX (480 tick-uri pe pătrime). O silabă este pornită la atacul notei care poartă versul. Notele următoare fără text sunt marcate `+~` numai când continuă fără pauză, astfel încât DiffSinger să prelungească vocala prin melismă; o pauză sau un gol temporal rupe extensia. Raportul `romanian-singing-report.json` include pentru fiecare notă poziția, durata, silaba, fonemele și tipul evenimentului (`syllable`, `melisma`, `pause`).
+
+O notă întreagă păstrează durata de patru pătrimi în proiectul vocal. Modelul de durată DiffSinger distribuie timpul între consoanele și vocalele fonemelor; vocala/diftongul poate fi susținut pe durata notei, în timp ce consoanele rămân atacuri articulate. Nu se lungește mecanic ultima literă scrisă.
+
+## Randare locală
+
+1. Instalează OpenUtau și asigură-te că voicebank-urile DiffSinger selectate și vocoderul compatibil sunt disponibile în instalarea ta locală.
+2. Deschide fișierul `{safe_title}-Romanian-SATB.ustx` în OpenUtau.
+3. Verifică fonemele afișate pentru fiecare voce, apoi randează fiecare track separat în WAV.
+4. Importă WAV-urile în MIDI-MP4 din secțiunea „Voci realiste”. Exporturile MP3/WAV și MP4/MOV vor folosi aceste piste cântate.
+
+MIDI-MP4 rulează local. Nici proiectul, nici fișierele WAV nu sunt trimise către un serviciu cloud de randare.
+
+## Limitări importante
+
+Conversia ortografică în foneme este deterministă și rulează local. Dacă voicebank-ul este detectat ca NeoDIVA Multi-Dict cu inventarul RO, proiectul folosește tokenuri românești native `ro/a`, `ro/ax`, `ro/ux`, `ro/sh`, `ro/ts`, `ro/ch`, `ro/dg`, `ro/ea`, `ro/eo` și `ro/oa`; nu face fallback la foneme englezești. Pentru alte voicebank-uri, sunt folosite mapări cross-language și raportul marchează aproximările. Ascultă și verifică toate cele patru piste înainte de exportul final.
+
+MIDI-MP4 pregătește proiectul și gestionează ulterior mixajul și videoclipul. Randarea neurală WAV are loc în OpenUtau; aplicația nu include modelele acustice sau vocoderul NeoDIVA. Pentru cântare românească realistă, instalează voicebank-uri Multi-Dict care includ limba RO și vocoderul corespunzător.
 """
     manifest = {
         "title": record.score.title,
         "reference_bpm": float(reference_bpm),
         "source_musicxml": f"{safe_title}.musicxml",
+        "ustx_project": f"{safe_title}-Romanian-SATB.ustx",
         "voices": voices,
+        "male_singer_id": male_singer_id,
+        "female_singer_id": female_singer_id,
         "midi_files": {voice: f"MIDI/{voice_slug(voice)}.mid" for voice in voices},
-        "notes": "MIDI timing and pitch are included. Lyrics belong to the MusicXML when present; MIDI does not carry lyrics.",
+        "romanian_singing": {
+            "banks": report["banks"],
+            "bank_modes": report["bank_modes"],
+            "approximations": report["approximations"],
+            "note_count": report["note_count"],
+            "lyric_note_count": report["lyric_note_count"],
+            "lyric_alignment": report["lyric_alignment"],
+        },
     }
     with zipfile.ZipFile(archive_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
         archive.write(xml_path, f"{safe_title}.musicxml")
+        archive.write(project_path, f"{safe_title}-Romanian-SATB.ustx")
         archive.writestr("MIDI/SATB.mid", make_midi_bytes(record.score, reference_bpm, "all"))
         for voice in voices:
             archive.writestr(
                 f"MIDI/{voice_slug(voice)}.mid",
                 make_midi_bytes(record.score, reference_bpm, voice),
             )
-        archive.writestr("README-OpenUtau.md", readme)
+        archive.writestr("README-Romanian-Singing.md", readme)
+        archive.writestr("romanian-singing-report.json", json.dumps(manifest["romanian_singing"], ensure_ascii=False, indent=2))
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    project_path.unlink(missing_ok=True)
 
 
 @app.get("/api/scores/{score_id}/audio")
@@ -1746,16 +1834,357 @@ def delete_vocal_stem(score_id: str, voice: str) -> dict:
     }
 
 
+class OpenRomanianProjectRequest(BaseModel):
+    reference_bpm: float = Field(default=100, ge=30, le=240)
+    male_singer_id: str = Field(min_length=1, max_length=512)
+    female_singer_id: str = Field(min_length=1, max_length=512)
+
+
+@app.post("/api/scores/{score_id}/open-romanian-project")
+async def create_and_open_romanian_project(
+    score_id: str,
+    request: OpenRomanianProjectRequest,
+) -> dict:
+    """Create a local USTX project, then best-effort open it in desktop OpenUtau."""
+    record = get_score(score_id)
+    projects_dir = record.directory / "vocal-projects"
+    projects_dir.mkdir(parents=True, exist_ok=True)
+    project_id = uuid.uuid4().hex
+    # Isolate each OpenUtau project so its adjacent Export/cache folders cannot
+    # collide with another score or with a second render of the same score.
+    project_dir = projects_dir / project_id
+    project_dir.mkdir(parents=False, exist_ok=False)
+    project_path = project_dir / f"{project_id}.ustx"
+    report_path = project_dir / "alignment.json"
+    temporary_report_path = project_dir / ".alignment.json.tmp"
+    try:
+        report = await run_in_threadpool(
+            build_romanian_ustx,
+            record.score,
+            project_path,
+            request.reference_bpm,
+            request.male_singer_id,
+            request.female_singer_id,
+        )
+        # The report includes a local path for internal ZIP assembly. Do not expose
+        # that filesystem path to the browser; retain the machine-readable timing
+        # and phoneme diagnostics only.
+        public_report = {key: value for key, value in report.items() if key != "path"}
+        public_report["reference_bpm"] = float(request.reference_bpm)
+        temporary_report_path.write_text(
+            json.dumps(public_report, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary_report_path.replace(report_path)
+    except ValueError as exc:
+        shutil.rmtree(project_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        shutil.rmtree(project_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Nu am putut pregăti proiectul vocal local: " + str(exc)[:500],
+        ) from exc
+
+    # Opening the desktop application is optional. A launcher failure must never
+    # delete a valid USTX project or its alignment report.
+    try:
+        launch = await run_in_threadpool(launch_openutau_project, project_path)
+    except Exception as exc:
+        launch = {"launched": False, "reason": "Lansarea OpenUtau a eșuat: " + str(exc)[:300]}
+
+    alignment = public_report.get("lyric_alignment") or {}
+    return {
+        "created": True,
+        "launched": bool(launch.get("launched")),
+        "launch_message": (
+            "OpenUtau a fost lansat cu proiectul. Verifică fonemele și randează pistele WAV."
+            if launch.get("launched") and launch.get("mode") == "application" else
+            "Fișierul USTX a fost transmis către asocierea desktop. Verifică dacă s-a deschis în OpenUtau; "
+            "dacă nu, descarcă proiectul și deschide-l manual."
+            if launch.get("launched") else
+            "Proiectul USTX a fost creat, dar nu am putut lansa o aplicație desktop. "
+            + str(launch.get("reason") or "Descarcă-l și deschide-l manual.")
+        ),
+        "project_id": project_id,
+        "download_url": f"/api/scores/{score_id}/vocal-projects/{project_id}.ustx",
+        "report_url": f"/api/scores/{score_id}/vocal-projects/{project_id}.json",
+        "filename": f"{project_id}.ustx",
+        "bank_modes": report.get("bank_modes", {}),
+        "approximations": report.get("approximations", {}),
+        "alignment_summary": {
+            "syllables": int(alignment.get("syllable_count", 0)),
+            "melismas": int(alignment.get("melisma_count", 0)),
+            "pauses": int(alignment.get("pause_count", 0)),
+            "notes": len(alignment.get("events", [])),
+        },
+        "alignment_preview": list(alignment.get("events", []))[:40],
+    }
+
+
+@app.get("/api/scores/{score_id}/vocal-projects/{project_id}.json")
+def download_romanian_alignment_report(score_id: str, project_id: str) -> FileResponse:
+    record = get_score(score_id)
+    if not re.fullmatch(r"[a-f0-9]{32}", project_id):
+        raise HTTPException(status_code=404, detail="ID de raport vocal invalid.")
+    projects_dir = (record.directory / "vocal-projects").resolve()
+    project_dir = (projects_dir / project_id).resolve()
+    try:
+        project_dir.relative_to(projects_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Raport vocal inexistent.") from exc
+    report_path = (project_dir / "alignment.json").resolve()
+    # Backward compatibility for USTX projects created before per-project folders.
+    if not report_path.is_file():
+        report_path = (projects_dir / f"{project_id}.json").resolve()
+        try:
+            report_path.relative_to(projects_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Raport vocal inexistent.") from exc
+    if not report_path.is_file() or report_path.stat().st_size == 0:
+        raise HTTPException(status_code=404, detail="Raportul de aliniere vocală nu există sau este gol.")
+    safe_title = "".join(
+        ch for ch in record.score.title if ch.isascii() and (ch.isalnum() or ch in " -_")
+    ).strip().replace(" ", "_")[:80] or "score"
+    return FileResponse(
+        report_path,
+        filename=f"{safe_title}-Romanian-lyric-alignment.json",
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/scores/{score_id}/vocal-projects/{project_id}.ustx")
+def download_romanian_ustx(score_id: str, project_id: str) -> FileResponse:
+    record = get_score(score_id)
+    if not re.fullmatch(r"[a-f0-9]{32}", project_id):
+        raise HTTPException(status_code=404, detail="ID de proiect vocal invalid.")
+    projects_dir = (record.directory / "vocal-projects").resolve()
+    project_dir = (projects_dir / project_id).resolve()
+    try:
+        project_dir.relative_to(projects_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Proiect vocal inexistent.") from exc
+    project_path = (project_dir / f"{project_id}.ustx").resolve()
+    # Backward compatibility for USTX projects created before per-project folders.
+    if not project_path.is_file():
+        project_path = (projects_dir / f"{project_id}.ustx").resolve()
+        try:
+            project_path.relative_to(projects_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Proiect vocal inexistent.") from exc
+    if not project_path.is_file() or project_path.stat().st_size == 0:
+        raise HTTPException(status_code=404, detail="Proiectul vocal nu există sau este gol.")
+    safe_title = "".join(
+        ch for ch in record.score.title if ch.isascii() and (ch.isalnum() or ch in " -_")
+    ).strip().replace(" ", "_")[:80] or "score"
+    return FileResponse(
+        project_path,
+        filename=f"{safe_title}-Romanian-SATB.ustx",
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/scores/{score_id}/vocal-projects/{project_id}/import-exported-stems")
+async def import_openutau_exported_stems(
+    score_id: str,
+    project_id: str,
+    reference_bpm: float | None = Query(default=None, ge=30, le=240),
+) -> dict:
+    """Find and atomically import WAV stems exported by OpenUtau beside a USTX project."""
+    record = get_score(score_id)
+    if not re.fullmatch(r"[a-f0-9]{32}", project_id):
+        raise HTTPException(status_code=404, detail="ID de proiect vocal invalid.")
+
+    projects_root = (record.directory / "vocal-projects").resolve()
+    project_dir = (projects_root / project_id).resolve()
+    try:
+        project_dir.relative_to(projects_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Proiect vocal inexistent.") from exc
+    if not project_dir.is_dir() or project_dir.is_symlink():
+        raise HTTPException(status_code=404, detail="Directorul proiectului vocal nu există.")
+
+    project_path = project_dir / f"{project_id}.ustx"
+    if not project_path.is_file() or project_path.is_symlink():
+        raise HTTPException(status_code=404, detail="Fișierul USTX al proiectului nu există.")
+
+    alignment_path = project_dir / "alignment.json"
+    try:
+        alignment = json.loads(alignment_path.read_text(encoding="utf-8"))
+        saved_bpm = float(alignment.get("reference_bpm", 0))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Nu pot citi tempo-ul proiectului vocal. Generează din nou proiectul USTX.",
+        ) from exc
+    bpm = float(reference_bpm if reference_bpm is not None else saved_bpm)
+    if not 30 <= bpm <= 240:
+        raise HTTPException(status_code=422, detail="Tempo-ul proiectului vocal nu este valid.")
+
+    # OpenUtau writes <project>_<track>.wav in the chosen export directory.
+    # The export directory can be the project folder or its conventional Export folder.
+    export_dirs = [
+        project_dir / "Export",
+        project_dir / "export",
+        project_dir / "Exports",
+        project_dir / "exports",
+        project_dir,
+    ]
+    export_dirs = [
+        folder for folder in export_dirs
+        if folder.is_dir() and not folder.is_symlink()
+    ]
+
+    def _openutau_safe_track_name(value: str) -> str:
+        return re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", value)
+
+    voices = [
+        voice for voice in (record.score.voice_order or list(record.score.part_names))
+        if voice in record.score.part_names
+    ]
+    discovered: dict[str, Path] = {}
+    for voice in voices:
+        expected_name = f"{project_id}_{_openutau_safe_track_name(voice)}.wav".casefold()
+        for export_dir in export_dirs:
+            candidate = export_dir / f"{project_id}_{_openutau_safe_track_name(voice)}.wav"
+            # Case-insensitive filesystems vary. Verify the exact filename via
+            # directory enumeration while refusing symlinks and nested paths.
+            try:
+                matches = [
+                    item for item in export_dir.iterdir()
+                    if item.name.casefold() == expected_name and item.is_file() and not item.is_symlink()
+                ]
+            except OSError:
+                matches = []
+            if matches:
+                discovered[voice] = matches[0]
+                break
+
+    if not discovered:
+        expected = ", ".join(
+            f"{project_id}_{_openutau_safe_track_name(voice)}.wav" for voice in voices
+        )
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Nu am găsit WAV-uri exportate de OpenUtau pentru acest proiect. "
+                "În OpenUtau folosește File → Export Audio → Export wav Files, apoi revino aici. "
+                "Numele așteptate includ: " + expected
+            ),
+        )
+
+    staging_root = Path(tempfile.mkdtemp(prefix=".openutau-import-", dir=record.directory))
+    staged: dict[str, dict[str, Any]] = {}
+    try:
+        for voice, source_path in discovered.items():
+            source_resolved = source_path.resolve()
+            if not any(
+                source_resolved.is_relative_to(folder.resolve())
+                for folder in export_dirs
+            ):
+                raise HTTPException(status_code=422, detail="Un WAV exportat se află în afara directorului proiectului.")
+            info = validate_vocal_wav(source_resolved)
+            staged_path = staging_root / (voice_slug(voice) + ".wav")
+            shutil.copyfile(source_resolved, staged_path)
+            staged_info = validate_vocal_wav(staged_path)
+            staged[voice] = {
+                "path": staged_path,
+                "source_filename": source_path.name,
+                "info": staged_info,
+            }
+
+        stems_dir = record.directory / "vocal-stems"
+        stems_dir.mkdir(parents=True, exist_ok=True)
+        backup_dir = staging_root / "backup"
+        backup_dir.mkdir()
+        installs: list[dict[str, Any]] = []
+        for voice, item in staged.items():
+            wav_target = vocal_stem_path(stems_dir, voice)
+            meta_target = vocal_stem_metadata_path(stems_dir, voice)
+            metadata = {
+                "voice": voice,
+                "source_filename": item["source_filename"],
+                "reference_bpm": bpm,
+                "source": "openutau-export",
+                "openutau_project_id": project_id,
+                "imported_at": datetime.now(timezone.utc).isoformat(),
+                **item["info"],
+            }
+            meta_temp = staging_root / (voice_slug(voice) + ".json")
+            meta_temp.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+            for kind, target, staged_path in (
+                ("wav", wav_target, item["path"]),
+                ("meta", meta_target, meta_temp),
+            ):
+                backup = backup_dir / (voice_slug(voice) + "." + kind)
+                existed = target.is_file()
+                if existed:
+                    shutil.copy2(target, backup)
+                installs.append({
+                    "target": target,
+                    "staged": staged_path,
+                    "backup": backup,
+                    "existed": existed,
+                    "voice": voice,
+                })
+
+        installed: list[dict[str, Any]] = []
+        try:
+            for item in installs:
+                item["staged"].replace(item["target"])
+                installed.append(item)
+        except OSError:
+            for item in reversed(installed):
+                if item["existed"] and item["backup"].is_file():
+                    item["backup"].replace(item["target"])
+                else:
+                    item["target"].unlink(missing_ok=True)
+            raise
+
+    except HTTPException:
+        raise
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Nu am putut importa exporturile OpenUtau: " + str(exc)[:500]) from exc
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+
+    stem_report = list_vocal_stems(
+        record.directory / "vocal-stems",
+        list(record.score.voice_order or record.score.part_names.keys()),
+    )
+    return {
+        "imported": sorted(staged),
+        "imported_count": len(staged),
+        "reference_bpm": bpm,
+        "stems": stem_report,
+        "message": (
+            "Importate automat din OpenUtau: " + ", ".join(sorted(staged))
+            + ". Partidele lipsă rămân pe synth."
+        ),
+    }
+
+
 @app.get("/api/scores/{score_id}/vocal-project.zip")
 async def download_openutau_project(
     score_id: str,
     reference_bpm: float = Query(100.0, ge=30, le=240),
+    male_singer_id: str = Query(""),
+    female_singer_id: str = Query(""),
 ) -> FileResponse:
     record = get_score(score_id)
     temp_dir = Path(tempfile.mkdtemp(prefix="midi-mp4-openutau-"))
     archive_path = temp_dir / "openutau-vocal-project.zip"
     try:
-        await run_in_threadpool(_write_openutau_project_zip, record, archive_path, reference_bpm)
+        await run_in_threadpool(
+            _write_openutau_project_zip,
+            record,
+            archive_path,
+            reference_bpm,
+            male_singer_id,
+            female_singer_id,
+        )
     except ValueError as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -263,3 +263,14 @@
 .voice-video-pack{margin-top:14px}.voice-video-pack>div:first-child{margin-bottom:12px}.voice-video-pack>div:first-child strong{font-size:12px}.voice-video-pack>div:first-child p{font-size:10px;line-height:1.55;color:var(--muted);margin:6px 0 0}.voice-video-pack>label{display:flex;align-items:center;gap:10px;font-size:10px;color:var(--muted);margin:8px 0}.voice-video-pack select{background:#171a20;color:#e8ebf3;border:1px solid var(--line);border-radius:7px;padding:7px}.voice-video-pack>button{margin-top:8px}
 
 .voice-video-pack progress{display:block;width:100%;height:7px;margin:10px 0 4px;accent-color:var(--accent)}.voice-video-pack .video-download{display:inline-block;margin-top:8px}
+
+
+/* Compact diagnostic view for the generated lyric-to-note timeline. */
+.vocal-alignment-preview{margin-top:14px;padding:11px;border:1px solid #343c48;border-radius:9px;background:#171b22}
+.vocal-alignment-preview summary{cursor:pointer;color:#dce4ee;font-size:11px;font-weight:700}
+.vocal-alignment-preview small{display:block;color:#8f99a9;font-size:9px;line-height:1.5;margin-top:8px}
+.alignment-table-scroll{max-height:300px;overflow:auto;margin-top:10px}
+#vocal-alignment-table{width:100%;border-collapse:collapse;font-size:9px;color:#cbd2dd}
+#vocal-alignment-table th{position:sticky;top:0;background:#202632;color:#9edbbd;text-align:left;font-weight:700}
+#vocal-alignment-table th,#vocal-alignment-table td{padding:6px 7px;border-bottom:1px solid #ffffff12;vertical-align:top;white-space:nowrap}
+#vocal-alignment-table td:nth-child(3),#vocal-alignment-table td:nth-child(4){white-space:normal;overflow-wrap:anywhere}

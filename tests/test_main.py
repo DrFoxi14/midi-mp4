@@ -1128,3 +1128,220 @@ def test_manual_pitch_correction_marks_matching_vocal_stem_stale(tmp_path, monke
     assert metadata["stale"] is True
     assert metadata["stale_reason"] == "manual_pitch_correction"
     monkeypatch.delitem(main_module.scores, score_id, raising=False)
+
+
+def test_open_romanian_project_creates_ustx_and_launches_openutau(tmp_path, monkeypatch):
+    key = "openutau-launch-test"
+    monkeypatch.setitem(
+        main_module.scores,
+        key,
+        ScoreRecord(_score(tmp_path), tmp_path, "test.musicxml"),
+    )
+
+    def fake_build(score, output_path, reference_bpm, male_singer_id, female_singer_id):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text('{"ustx_version":"0.6"}', encoding="utf-8")
+        assert reference_bpm == 112
+        assert male_singer_id == "male-bank"
+        assert female_singer_id == "female-bank"
+        return {
+            "bank_modes": {"Soprano": "NeoDIVA Romanian Multi-Dict"},
+            "approximations": {"Soprano": []},
+            "lyric_alignment": {
+                "syllable_count": 12,
+                "melisma_count": 4,
+                "pause_count": 3,
+                "events": [{}] * 19,
+            },
+        }
+
+    observed_launch = {}
+    def fake_launch(path):
+        observed_launch["path"] = path
+        return {"launched": True, "mode": "application"}
+
+    monkeypatch.setattr(main_module, "build_romanian_ustx", fake_build)
+    monkeypatch.setattr(main_module, "launch_openutau_project", fake_launch)
+    client = TestClient(main_module.app)
+
+    response = client.post(
+        f"/api/scores/{key}/open-romanian-project",
+        json={
+            "reference_bpm": 112,
+            "male_singer_id": "male-bank",
+            "female_singer_id": "female-bank",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["created"] is True
+    assert result["launched"] is True
+    assert result["alignment_summary"] == {
+        "syllables": 12, "melismas": 4, "pauses": 3, "notes": 19
+    }
+    project_url = result["download_url"]
+    assert observed_launch["path"].is_file()
+    downloaded = client.get(project_url)
+    assert downloaded.status_code == 200
+    assert downloaded.content == b'{"ustx_version":"0.6"}'
+    report_response = client.get(result["report_url"])
+    assert report_response.status_code == 200
+    report = report_response.json()
+    assert report["lyric_alignment"]["syllable_count"] == 12
+    assert report["lyric_alignment"]["melisma_count"] == 4
+    assert "path" not in report
+    monkeypatch.delitem(main_module.scores, key, raising=False)
+
+
+def test_open_romanian_project_returns_download_when_openutau_is_unavailable(tmp_path, monkeypatch):
+    key = "openutau-download-fallback-test"
+    monkeypatch.setitem(
+        main_module.scores,
+        key,
+        ScoreRecord(_score(tmp_path), tmp_path, "test.musicxml"),
+    )
+
+    def fake_build(score, output_path, reference_bpm, male_singer_id, female_singer_id):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("valid project", encoding="utf-8")
+        return {"bank_modes": {}, "approximations": {}, "lyric_alignment": {}}
+
+    monkeypatch.setattr(main_module, "build_romanian_ustx", fake_build)
+    monkeypatch.setattr(
+        main_module,
+        "launch_openutau_project",
+        lambda _path: {"launched": False, "reason": "OpenUtau lipsește."},
+    )
+    client = TestClient(main_module.app)
+
+    response = client.post(
+        f"/api/scores/{key}/open-romanian-project",
+        json={"male_singer_id": "male", "female_singer_id": "female"},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["created"] is True
+    assert result["launched"] is False
+    assert "OpenUtau lipsește" in result["launch_message"]
+    assert client.get(result["download_url"]).content == b"valid project"
+    monkeypatch.delitem(main_module.scores, key, raising=False)
+
+
+def test_open_romanian_project_rejects_missing_singer_ids(tmp_path, monkeypatch):
+    key = "openutau-missing-singer-test"
+    monkeypatch.setitem(
+        main_module.scores,
+        key,
+        ScoreRecord(_score(tmp_path), tmp_path, "test.musicxml"),
+    )
+    client = TestClient(main_module.app)
+    response = client.post(
+        f"/api/scores/{key}/open-romanian-project",
+        json={"male_singer_id": "", "female_singer_id": "female"},
+    )
+    assert response.status_code == 422
+    monkeypatch.delitem(main_module.scores, key, raising=False)
+
+
+def _write_openutau_export_wav(path: Path):
+    import wave
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(22050)
+        output.writeframes(b"\\x00\\x00" * 2205)
+
+
+def test_import_openutau_exported_stems_from_export_directory(tmp_path, monkeypatch):
+    key = "openutau-auto-import-test"
+    project_id = "a" * 32
+    project_dir = tmp_path / "vocal-projects" / project_id
+    export_dir = project_dir / "Export"
+    export_dir.mkdir(parents=True)
+    (project_dir / f"{project_id}.ustx").write_text("{}", encoding="utf-8")
+    (project_dir / "alignment.json").write_text(
+        json.dumps({"reference_bpm": 112}),
+        encoding="utf-8",
+    )
+    _write_openutau_export_wav(export_dir / f"{project_id}_Soprano.wav")
+    _write_openutau_export_wav(export_dir / f"{project_id}_Alto.wav")
+
+    monkeypatch.setitem(
+        main_module.scores,
+        key,
+        ScoreRecord(_score(tmp_path), tmp_path, "test.musicxml"),
+    )
+    client = TestClient(main_module.app)
+    response = client.post(
+        f"/api/scores/{key}/vocal-projects/{project_id}/import-exported-stems"
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["imported"] == ["Alto", "Soprano"]
+    assert result["reference_bpm"] == 112
+    assert result["stems"]["usable_count"] == 2
+    for voice in ("Soprano", "Alto"):
+        stem = main_module.vocal_stem_path(tmp_path / "vocal-stems", voice)
+        meta = main_module.vocal_stem_metadata_path(tmp_path / "vocal-stems", voice)
+        assert stem.is_file()
+        metadata = json.loads(meta.read_text(encoding="utf-8"))
+        assert metadata["source"] == "openutau-export"
+        assert metadata["reference_bpm"] == 112
+        assert metadata["openutau_project_id"] == project_id
+    monkeypatch.delitem(main_module.scores, key, raising=False)
+
+
+def test_import_openutau_exports_rejects_missing_audio_without_creating_stems(tmp_path, monkeypatch):
+    key = "openutau-auto-import-missing-test"
+    project_id = "b" * 32
+    project_dir = tmp_path / "vocal-projects" / project_id
+    project_dir.mkdir(parents=True)
+    (project_dir / f"{project_id}.ustx").write_text("{}", encoding="utf-8")
+    (project_dir / "alignment.json").write_text(
+        json.dumps({"reference_bpm": 100}),
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(
+        main_module.scores,
+        key,
+        ScoreRecord(_score(tmp_path), tmp_path, "test.musicxml"),
+    )
+    client = TestClient(main_module.app)
+    response = client.post(
+        f"/api/scores/{key}/vocal-projects/{project_id}/import-exported-stems"
+    )
+    assert response.status_code == 404
+    assert "Export wav Files" in response.json()["detail"]
+    assert not (tmp_path / "vocal-stems").exists()
+    monkeypatch.delitem(main_module.scores, key, raising=False)
+
+
+def test_import_openutau_exports_rejects_non_pcm_or_corrupted_wav_atomically(tmp_path, monkeypatch):
+    key = "openutau-auto-import-invalid-test"
+    project_id = "c" * 32
+    project_dir = tmp_path / "vocal-projects" / project_id
+    export_dir = project_dir / "Export"
+    export_dir.mkdir(parents=True)
+    (project_dir / f"{project_id}.ustx").write_text("{}", encoding="utf-8")
+    (project_dir / "alignment.json").write_text(
+        json.dumps({"reference_bpm": 100}),
+        encoding="utf-8",
+    )
+    _write_openutau_export_wav(export_dir / f"{project_id}_Soprano.wav")
+    (export_dir / f"{project_id}_Alto.wav").write_bytes(b"not a wav")
+    monkeypatch.setitem(
+        main_module.scores,
+        key,
+        ScoreRecord(_score(tmp_path), tmp_path, "test.musicxml"),
+    )
+    client = TestClient(main_module.app)
+    response = client.post(
+        f"/api/scores/{key}/vocal-projects/{project_id}/import-exported-stems"
+    )
+    assert response.status_code == 422
+    assert not (tmp_path / "vocal-stems").exists()
+    monkeypatch.delitem(main_module.scores, key, raising=False)

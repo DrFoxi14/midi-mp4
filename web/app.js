@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, voiceVideoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
+  const state = { scoreId: null, score: null, vocalProjectId: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
@@ -75,7 +75,7 @@
       $("preview-audio-mix").disabled = false;
       $("export-audio-pack").disabled = false;
       $("upload-vocal-stem").disabled = false;
-      $("download-vocal-project").disabled = false;
+      updateRomanianProjectButton();
       await refreshVocalStemStatus();
       await refreshSavedScoreLibrary();
       $("preview-button").disabled = false;
@@ -1277,7 +1277,7 @@
     $("preview-audio-mix").disabled = false;
     $("export-audio-pack").disabled = false;
     $("upload-vocal-stem").disabled = false;
-    $("download-vocal-project").disabled = false;
+    updateRomanianProjectButton();
     await refreshVocalStemStatus();
     $("preview-button").disabled = false;
     $("download-midi").disabled = false;
@@ -2194,13 +2194,217 @@
 
 
 
+  function updateRomanianProjectButton() {
+    const downloadButton = $("download-vocal-project");
+    const openButton = $("open-vocal-project");
+    // Keep the legacy project handoff available even when no DiffSinger bank is
+    // installed; clicking either action explains the missing singer selection.
+    if (downloadButton) downloadButton.disabled = !state.scoreId;
+    if (openButton) openButton.disabled = !state.scoreId;
+  }
+
+  function populateRomanianSingerOptions(status) {
+    const femaleSelect = $("romanian-female-singer");
+    const maleSelect = $("romanian-male-singer");
+    const output = $("romanian-singing-status");
+    if (!femaleSelect || !maleSelect) return;
+
+    const banks = Array.isArray(status?.singers) ? status.singers : [];
+    const femaleBanks = banks.filter(bank => bank.gender === "female" || bank.gender === "unspecified");
+    const maleBanks = banks.filter(bank => bank.gender === "male" || bank.gender === "unspecified");
+
+    function fill(select, options, preferredGender) {
+      const previous = select.value;
+      select.innerHTML = "";
+      options.forEach(bank => {
+        const option = document.createElement("option");
+        option.value = bank.id;
+        const label = bank.gender === "unspecified"
+          ? bank.name + " · gen nespecificat"
+          : bank.name;
+        const mode = bank.romanian_multidict ? " · RO Multi-Dict nativ" : " · foneme cross-language";
+        option.textContent = label + mode + " · " + bank.phoneme_count + " foneme";
+        select.appendChild(option);
+      });
+      const canKeep = [...select.options].some(option => option.value === previous);
+      if (canKeep) select.value = previous;
+      else {
+        const preferred = options.find(bank => bank.gender === preferredGender) || options[0];
+        select.value = preferred ? preferred.id : "";
+      }
+      if (!options.length) {
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = "Nu există voicebank compatibil";
+        select.appendChild(option);
+        select.value = "";
+      }
+    }
+
+    fill(femaleSelect, femaleBanks, "female");
+    fill(maleSelect, maleBanks, "male");
+    if (output) {
+      output.textContent = status?.message || "Nu am putut identifica voicebank-uri DiffSinger locale.";
+      if (banks.length) {
+        const nativeCount = banks.filter(bank => bank.romanian_multidict).length;
+        output.textContent += " " + nativeCount + " voicebank-uri au foneme românești native RO.";
+        const unknown = banks.filter(bank => bank.gender === "unspecified").length;
+        if (unknown) output.textContent += " " + unknown
+          + " voicebank-uri au genul nespecificat; alegerea lor pentru rol feminin/masculin este manuală.";
+      }
+      if (!femaleBanks.length || !maleBanks.length) {
+        output.textContent += " Pentru o formație SATB completă trebuie să fie instalate ambele tipuri de singer.";
+      }
+    }
+    updateRomanianProjectButton();
+  }
+
+  async function openRomanianProject() {
+    if (!state.scoreId) return;
+    const button = $("open-vocal-project");
+    state.vocalProjectId = null;
+    $("import-openutau-exports").disabled = true;
+    const ustxLink = $("vocal-ustx-download");
+    if (ustxLink) {
+      ustxLink.hidden = true;
+      ustxLink.removeAttribute("href");
+      ustxLink.removeAttribute("download");
+    }
+    const femaleSinger = $("romanian-female-singer").value;
+    const maleSinger = $("romanian-male-singer").value;
+    if (!femaleSinger || !maleSinger) {
+      $("romanian-singing-status").textContent = "Selectează un voicebank feminin și unul masculin înainte de generare.";
+      updateRomanianProjectButton();
+      return;
+    }
+    button.disabled = true;
+    $("vocal-stem-status").textContent = "Generez USTX-ul și încerc să-l deschid direct în OpenUtau…";
+    try {
+      const result = await jsonRequest(
+        "/api/scores/" + state.scoreId + "/open-romanian-project",
+        {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            reference_bpm: Number($("tempo").value),
+            female_singer_id: femaleSinger,
+            male_singer_id: maleSinger
+          })
+        }
+      );
+      state.vocalProjectId = result.project_id || null;
+      $("import-openutau-exports").disabled = !state.vocalProjectId;
+      const ustxLink = $("vocal-ustx-download");
+      if (ustxLink && result.download_url) {
+        ustxLink.href = result.download_url;
+        ustxLink.download = "Romanian-SATB.ustx";
+        ustxLink.hidden = false;
+      }
+      const reportLink = $("vocal-alignment-report");
+      if (reportLink && result.report_url) {
+        reportLink.href = result.report_url;
+        reportLink.download = "Romanian-lyric-alignment.json";
+        reportLink.hidden = false;
+      }
+      const previewPanel = $("vocal-alignment-preview");
+      const previewTable = $("vocal-alignment-table");
+      const previewEvents = Array.isArray(result.alignment_preview)
+        ? result.alignment_preview.slice(0, 40) : [];
+      if (previewPanel && previewTable && previewEvents.length) {
+        const kindLabels = {syllable: "Silabă", melisma: "Melismă", pause: "Pauză"};
+        const seconds = value => Number.isFinite(Number(value)) ? Number(value).toFixed(2) + " s" : "—";
+        const rows = previewEvents.map(event => {
+          const phones = Array.isArray(event.phonemes) ? event.phonemes.join(" ") : "";
+          const syllable = event.syllable || (event.kind === "melisma" ? "+~" : "—");
+          return "<tr><td>" + escapeHtml(event.voice || "—") + "</td>"
+            + "<td>" + escapeHtml(kindLabels[event.kind] || event.kind || "—") + "</td>"
+            + "<td>" + escapeHtml(syllable) + "</td>"
+            + "<td>" + escapeHtml(phones) + "</td>"
+            + "<td>" + seconds(event.start_seconds) + "</td>"
+            + "<td>" + seconds(event.duration_seconds) + "</td></tr>";
+        }).join("");
+        previewTable.innerHTML = "<thead><tr><th>Voce</th><th>Tip</th><th>Silabă</th>"
+          + "<th>Foneme</th><th>Început</th><th>Durată</th></tr></thead><tbody>" + rows + "</tbody>";
+        previewPanel.hidden = false;
+        previewPanel.open = false;
+      } else if (previewPanel) {
+        previewPanel.hidden = true;
+      }
+      const summary = result.alignment_summary || {};
+      const counts = [
+        Number(summary.syllables || 0) + " silabe",
+        Number(summary.melismas || 0) + " melisme",
+        Number(summary.pauses || 0) + " pauze"
+      ].join(" · ");
+      $("vocal-stem-status").textContent = result.launch_message + " Aliniere: " + counts + ".";
+      if (!result.launched && result.download_url) {
+        const response = await fetch(result.download_url);
+        if (!response.ok) throw new Error("Proiectul a fost creat, dar descărcarea automată a eșuat.");
+        const blob = await response.blob();
+        if (!blob.size) throw new Error("Proiectul USTX descărcat este gol.");
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = "Romanian-SATB.ustx";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        $("vocal-stem-status").textContent += " Am descărcat și proiectul USTX; deschide-l manual în OpenUtau.";
+      }
+    } catch (err) {
+      $("vocal-stem-status").textContent = err.message || String(err);
+    } finally {
+      updateRomanianProjectButton();
+    }
+  }
+
+
+  async function importOpenUtauExports() {
+    if (!state.scoreId || !state.vocalProjectId) {
+      $("vocal-stem-status").textContent = "Generează mai întâi un proiect vocal românesc în OpenUtau.";
+      return;
+    }
+    const button = $("import-openutau-exports");
+    button.disabled = true;
+    $("vocal-stem-status").textContent = "Caut exporturile WAV în folderul local al proiectului OpenUtau…";
+    try {
+      const result = await jsonRequest(
+        "/api/scores/" + state.scoreId + "/vocal-projects/"
+          + state.vocalProjectId + "/import-exported-stems",
+        {method: "POST"}
+      );
+      $("vocal-stem-status").textContent = result.message
+        || ("Importate " + Number(result.imported_count || 0) + " piste din OpenUtau.");
+      await refreshVocalStemStatus();
+      invalidateAudioMixPreview("Stem-urile vocale au fost actualizate. Ascultă din nou mixul audio.");
+      invalidateVideoMixPreview("Stem-urile vocale au fost actualizate. Ascultă din nou mixul video.");
+    } catch (err) {
+      $("vocal-stem-status").textContent = err.message || String(err);
+    } finally {
+      button.disabled = !state.vocalProjectId;
+    }
+  }
+
+
   async function downloadOpenUtauProject() {
     if (!state.scoreId) return;
     const button = $("download-vocal-project");
+    const femaleSinger = $("romanian-female-singer").value;
+    const maleSinger = $("romanian-male-singer").value;
+    if (!femaleSinger || !maleSinger) {
+      $("romanian-singing-status").textContent = "Selectează un voicebank feminin și unul masculin înainte de generare.";
+      updateRomanianProjectButton();
+      return;
+    }
     button.disabled = true;
-    $("vocal-stem-status").textContent = "Pregătesc pachetul MusicXML + MIDI pentru OpenUtau…";
+    $("vocal-stem-status").textContent = "Construiesc proiectul USTX: versuri românești, foneme, pitch, durate și patru partide…";
     try {
-      const params = new URLSearchParams({reference_bpm: $("tempo").value});
+      const params = new URLSearchParams({
+        reference_bpm: $("tempo").value,
+        female_singer_id: femaleSinger,
+        male_singer_id: maleSinger
+      });
       const response = await fetch("/api/scores/" + state.scoreId + "/vocal-project.zip?" + params);
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -2218,12 +2422,12 @@
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      $("vocal-stem-status").textContent = "Pachet gata. Deschide MusicXML în OpenUtau, selectează singer/voicebank și exportă WAV-urile la "
-        + $("tempo").value + " BPM.";
+      $("vocal-stem-status").textContent = "Proiectul vocal românesc este gata. Deschide fișierul -Romanian-SATB.ustx în OpenUtau, verifică fonemele, apoi exportă WAV-urile la "
+        + $("tempo").value + " BPM. Raportul de aproximări fonetice este inclus în arhivă.";
     } catch (err) {
       $("vocal-stem-status").textContent = err.message || String(err);
     } finally {
-      button.disabled = !state.scoreId;
+      updateRomanianProjectButton();
     }
   }
 
@@ -2251,8 +2455,27 @@
     $("export-audio-pack").disabled = true;
     $("upload-vocal-stem").disabled = true;
     $("download-vocal-project").disabled = true;
+    $("open-vocal-project").disabled = true;
+    $("import-openutau-exports").disabled = true;
+    state.vocalProjectId = null;
     $("remove-vocal-stem").disabled = true;
     $("vocal-stem-file").value = "";
+    const ustxDownloadLink = $("vocal-ustx-download");
+    if (ustxDownloadLink) {
+      ustxDownloadLink.hidden = true;
+      ustxDownloadLink.removeAttribute("href");
+      ustxDownloadLink.removeAttribute("download");
+    }
+    const alignmentReportLink = $("vocal-alignment-report");
+    if (alignmentReportLink) {
+      alignmentReportLink.hidden = true;
+      alignmentReportLink.removeAttribute("href");
+      alignmentReportLink.removeAttribute("download");
+    }
+    const alignmentPreview = $("vocal-alignment-preview");
+    const alignmentTable = $("vocal-alignment-table");
+    if (alignmentPreview) alignmentPreview.hidden = true;
+    if (alignmentTable) alignmentTable.innerHTML = "";
     $("audio-export-status").textContent = "Importă o partitură pentru export audio.";
     $("vocal-stem-status").textContent = "Importă o partitură pentru a începe.";
     $("score-panel").hidden = true; $("score-render").innerHTML = "";
@@ -2346,6 +2569,18 @@
   $("preview-audio-mix").addEventListener("click", previewAudioMix);
   $("export-audio-pack").addEventListener("click", downloadAudioPack);
   $("upload-vocal-stem").addEventListener("click", uploadVocalStem);
+  $("open-vocal-project").addEventListener("click", openRomanianProject);
+  function invalidateOpenUtauProject() {
+    if (!state.vocalProjectId) return;
+    state.vocalProjectId = null;
+    $("import-openutau-exports").disabled = true;
+    $("vocal-stem-status").textContent =
+      "Setările de voce sau tempo s-au schimbat. Generează din nou proiectul înainte de a importa WAV-urile OpenUtau.";
+  }
+  $("romanian-female-singer").addEventListener("change", invalidateOpenUtauProject);
+  $("romanian-male-singer").addEventListener("change", invalidateOpenUtauProject);
+  $("tempo").addEventListener("change", invalidateOpenUtauProject);
+  $("import-openutau-exports").addEventListener("click", importOpenUtauExports);
   $("download-vocal-project").addEventListener("click", downloadOpenUtauProject);
   $("remove-vocal-stem").addEventListener("click", removeVocalStem);
   $("vocal-stem-voice").addEventListener("change", refreshVocalStemStatus);
@@ -2454,10 +2689,16 @@
   });
   fetch("/api/health").then(r => r.json()).then(health => {
     state.health = health;
+    populateRomanianSingerOptions(health.romanian_singing || {});
     const vocalEngine = health.vocal_synthesis || {};
     if ($("vocal-engine-status")) {
-      $("vocal-engine-status").textContent = (vocalEngine.message || "Motorul vocal extern nu a fost verificat.")
+      $("vocal-engine-status").textContent = (vocalEngine.message || "Motorul vocal local nu a fost verificat.")
         + " · Voicebank-uri detectate: " + Number(vocalEngine.singer_bank_count || 0) + ".";
+    }
+    const openUtau = health.openutau || {};
+    if ($("openutau-status")) {
+      $("openutau-status").textContent = openUtau.message
+        || "Nu am putut verifica disponibilitatea aplicației OpenUtau.";
     }
     const omr = health.omr || {};
     $("omr-status").textContent = omr.available
