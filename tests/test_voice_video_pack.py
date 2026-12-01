@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+import app.main as main_module
+from app.core import NoteEvent, ScoreData, TempoEvent
+from app.main import ScoreRecord
+from app.vocals import vocal_stem_metadata_path, vocal_stem_path
+
+
+def _record(tmp_path: Path) -> ScoreRecord:
+    voices = ["Soprano", "Alto", "Tenor", "Bass"]
+    musicxml = tmp_path / "choir.musicxml"
+    musicxml.write_text("<score-partwise/>", encoding="utf-8")
+    notes = [
+        NoteEvent(voice, voice, pitch, 0.0, 4.0)
+        for voice, pitch in zip(voices, [72, 67, 60, 48])
+    ]
+    score = ScoreData(
+        "Choir song",
+        {voice: voice for voice in voices},
+        notes,
+        [TempoEvent(0.0, 100.0)],
+        4.0,
+        str(musicxml),
+        voices,
+    )
+    return ScoreRecord(score, tmp_path, "choir.musicxml")
+
+
+def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    score_id = "voice-video-pack-test"
+    monkeypatch.setitem(main_module.scores, score_id, record)
+    calls = []
+
+    def fake_render(score, musicxml_path, output_path, **options):
+        calls.append(options)
+        output_path.write_bytes(b"fake video for " + options["voice"].encode("utf-8"))
+        return {
+            "bytes": output_path.stat().st_size,
+            "duration_seconds": 2.5,
+            "renderer": "test-double",
+        }
+
+    monkeypatch.setattr(main_module, "render_score_video", fake_render)
+    response = TestClient(main_module.app).post(
+        f"/api/scores/{score_id}/voice-video-pack",
+        json={
+            "reference_bpm": 100,
+            "resolution": "1080p",
+            "format": "mp4",
+            "accept_reflowed_engraving": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/zip")
+    assert len(calls) == 4
+    assert [call["voice"] for call in calls] == ["Soprano", "Alto", "Tenor", "Bass"]
+    assert all(call["audio_mode"] == "isolated" for call in calls)
+
+    archive_path = tmp_path / "voice-videos.zip"
+    archive_path.write_bytes(response.content)
+    with zipfile.ZipFile(archive_path) as archive:
+        names = set(archive.namelist())
+        assert names == {
+            "video/01-soprano.mp4",
+            "video/02-alto.mp4",
+            "video/03-tenor.mp4",
+            "video/04-bass.mp4",
+            "manifest.json",
+            "README.txt",
+        }
+        manifest = json.loads(archive.read("manifest.json"))
+        assert [item["voice"] for item in manifest["videos"]] == [
+            "Soprano", "Alto", "Tenor", "Bass"
+        ]
+        assert all(
+            item["audio_source"] == "instrumental_synth_fallback"
+            for item in manifest["videos"]
+        )
+
+
+def test_voice_video_pack_marks_imported_singing_wav_per_voice(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    stems_dir = record.directory / "vocal-stems"
+    stems_dir.mkdir()
+    vocal_stem_path(stems_dir, "Soprano").write_bytes(b"placeholder wav for render test")
+    vocal_stem_metadata_path(stems_dir, "Soprano").write_text(
+        json.dumps({
+            "voice": "Soprano",
+            "reference_bpm": 100,
+            "duration_seconds": 2.5,
+        }),
+        encoding="utf-8",
+    )
+    score_id = "voice-video-human-stem-test"
+    monkeypatch.setitem(main_module.scores, score_id, record)
+
+    def fake_render(score, musicxml_path, output_path, **options):
+        output_path.write_bytes(b"fake video")
+        return {"bytes": 10, "duration_seconds": 2.5, "renderer": "test-double"}
+
+    monkeypatch.setattr(main_module, "render_score_video", fake_render)
+    response = TestClient(main_module.app).post(
+        f"/api/scores/{score_id}/voice-video-pack",
+        json={"accept_reflowed_engraving": True},
+    )
+
+    assert response.status_code == 200
+    archive_path = tmp_path / "voice-videos-with-stem.zip"
+    archive_path.write_bytes(response.content)
+    with zipfile.ZipFile(archive_path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    sources = {item["voice"]: item["audio_source"] for item in manifest["videos"]}
+    assert sources["Soprano"] == "imported_singing_wav"
+    assert sources["Alto"] == "instrumental_synth_fallback"
+    assert sources["Tenor"] == "instrumental_synth_fallback"
+    assert sources["Bass"] == "instrumental_synth_fallback"
+
+
+def test_voice_video_pack_requires_explicit_engraving_consent(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    score_id = "voice-video-consent-test"
+    monkeypatch.setitem(main_module.scores, score_id, record)
+
+    def should_not_render(*args, **kwargs):
+        raise AssertionError("Rendering must not start without explicit consent")
+
+    monkeypatch.setattr(main_module, "render_score_video", should_not_render)
+    response = TestClient(main_module.app).post(
+        f"/api/scores/{score_id}/voice-video-pack",
+        json={"accept_reflowed_engraving": False},
+    )
+    assert response.status_code == 422
+    assert "Confirmă explicit" in response.json()["detail"]
