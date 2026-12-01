@@ -1185,16 +1185,16 @@ import JSZip from "jszip";
     return shot.crop.left + 20;
   }
 
-  function drawChoirSystem(ctx, shot, cursorX, alpha, scoreTitle, totalSystems, selectedVoices) {
+  function drawChoirSystem(ctx, shot, cursorX, alpha, scoreTitle, totalSystems, selectedVoices, cue) {
     const canvasWidth = ctx.canvas.width;
     const canvasHeight = ctx.canvas.height;
-    const headerHeight = 132;
-    const footerHeight = 100;
+    const headerHeight = 128;
+    const footerHeight = 166;
     const stage = {
       x: 86,
-      y: headerHeight + 34,
+      y: headerHeight + 28,
       width: canvasWidth - 172,
-      height: canvasHeight - headerHeight - footerHeight - 70
+      height: canvasHeight - headerHeight - footerHeight - 52
     };
     const source = shot.sourceCrop;
     const fitScale = Math.min(stage.width / source.width, stage.height / source.height);
@@ -1210,28 +1210,36 @@ import JSZip from "jszip";
     ctx.fillStyle = "#F5F1E8";
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
-    // High-contrast header for choir members: title, system and measure range.
+    // Calm, high-contrast header: system and current measure/beat are the
+    // information a singer needs first. The score title stays secondary.
     ctx.fillStyle = "#16232B";
     ctx.fillRect(0, 0, canvasWidth, headerHeight);
     ctx.fillStyle = "#A6E7C3";
     ctx.font = "700 18px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.fillText("MIDI–MP4  /  COR SATB", 86, 38);
+    ctx.fillText("MIDI–MP4  /  COR SATB", 86, 34);
     ctx.fillStyle = "#FFFFFF";
-    ctx.font = "700 34px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.fillText(String(scoreTitle || "Partitură SATB").slice(0, 58), 86, 82);
-    ctx.fillStyle = "#D2DCE0";
-    ctx.font = "600 19px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.font = "700 29px -apple-system, BlinkMacSystemFont, sans-serif";
+    let title = String(scoreTitle || "Partitură SATB");
+    const titleMaxWidth = 980;
+    while (title.length > 4 && ctx.measureText(title).width > titleMaxWidth) {
+      title = title.slice(0, -2).trimEnd() + "…";
+    }
+    ctx.fillText(title, 86, 82);
+
     ctx.textAlign = "right";
-    ctx.fillText("SISTEM " + (shot.index + 1) + " / " + totalSystems, canvasWidth - 86, 56);
-    const measureLabel = shot.measureStart !== null
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 24px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("SISTEM " + (shot.index + 1) + " / " + totalSystems, canvasWidth - 86, 50);
+    ctx.fillStyle = "#A6E7C3";
+    ctx.font = "700 19px -apple-system, BlinkMacSystemFont, sans-serif";
+    const fallbackMeasure = shot.measureStart !== null
       ? (shot.measureStart === shot.measureEnd ? "MĂSURA " + shot.measureStart : "MĂSURI " + shot.measureStart + "–" + shot.measureEnd)
       : "PARTITURĂ SINCRONIZATĂ";
-    ctx.fillStyle = "#A6E7C3";
-    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.fillText(measureLabel, canvasWidth - 86, 88);
+    const currentPosition = [cue?.measureLabel, cue?.beatLabel].filter(Boolean).join("  ·  ");
+    ctx.fillText(currentPosition || fallbackMeasure, canvasWidth - 86, 88);
     ctx.textAlign = "left";
 
-    // Large, centered full system. Both treble and bass staves stay on screen.
+    // Complete score system: all staves, lyrics, clefs and barlines stay together.
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(drawX - 18, drawY - 16, drawWidth + 36, drawHeight + 32);
     ctx.drawImage(
@@ -1240,7 +1248,7 @@ import JSZip from "jszip";
       drawX, drawY, drawWidth, drawHeight
     );
 
-    // A soft translucent reading guide plus a high-contrast vertical line.
+    // A soft reading band plus a high-contrast cursor line.
     const cursorInRange = outputCursorX >= drawX - 2 && outputCursorX <= drawX + drawWidth + 2;
     if (cursorInRange) {
       ctx.fillStyle = "rgba(224, 67, 82, 0.13)";
@@ -1263,7 +1271,7 @@ import JSZip from "jszip";
       ctx.fill();
     }
 
-    // Fixed voice legend and unobtrusive reading progress.
+    // Choir footer: voice legend, current syllable/word and measure progress.
     const footerY = canvasHeight - footerHeight;
     ctx.fillStyle = "#E8E3D9";
     ctx.fillRect(0, footerY, canvasWidth, footerHeight);
@@ -1272,26 +1280,49 @@ import JSZip from "jszip";
       ["ALTO", "#7652A1"],
       ["TENOR", "#345F9D"],
       ["BAS", "#28755B"]
-    ].filter(([name]) => selectedVoices.some((voice) => voice.toLowerCase() === name.toLowerCase() || (name === "BAS" && voice === "Bass")));
-    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, sans-serif";
+    ].filter(([name]) => selectedVoices.some((voice) =>
+      voice.toLowerCase() === name.toLowerCase() || (name === "BAS" && voice === "Bass")
+    ));
+
+    ctx.font = "700 16px -apple-system, BlinkMacSystemFont, sans-serif";
     let x = 86;
     for (const [name, color] of voiceNames) {
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x + 7, footerY + 36, 7, 0, Math.PI * 2);
+      ctx.arc(x + 7, footerY + 27, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = "#26333A";
-      ctx.fillText(name, x + 24, footerY + 42);
-      x += 190;
+      ctx.fillText(name, x + 24, footerY + 33);
+      x += 186;
     }
-    ctx.fillStyle = "#73808A";
-    ctx.font = "500 14px -apple-system, BlinkMacSystemFont, sans-serif";
+
+    const lyricText = cue?.lyricText || "Urmărește partitura și cursorul roșu";
+    ctx.fillStyle = cue?.lyricText ? "#172A35" : "#6F7A80";
+    ctx.textAlign = "center";
+    ctx.font = cue?.lyricText
+      ? "700 38px -apple-system, BlinkMacSystemFont, sans-serif"
+      : "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
+    const lyricMaxWidth = canvasWidth - 220;
+    let visibleLyric = lyricText;
+    while (visibleLyric.length > 4 && ctx.measureText(visibleLyric).width > lyricMaxWidth) {
+      visibleLyric = visibleLyric.slice(0, -2).trimEnd() + "…";
+    }
+    ctx.fillText(visibleLyric, canvasWidth / 2, footerY + 91);
+
+    const progressLeft = 86;
+    const progressTop = footerY + 127;
+    const progressWidth = canvasWidth - 172;
+    ctx.fillStyle = "#C8CFCB";
+    ctx.fillRect(progressLeft, progressTop, progressWidth, 8);
+    ctx.fillStyle = "#2D8060";
+    ctx.fillRect(progressLeft, progressTop, progressWidth * Math.max(0, Math.min(1, cue?.measureProgress || 0)), 8);
     ctx.textAlign = "right";
-    ctx.fillText("Urmărește linia roșie; sistemul următor apare la schimbarea rândului muzical.", canvasWidth - 86, footerY + 42);
+    ctx.fillStyle = "#66747A";
+    ctx.font = "500 12px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("Progresul măsurii", canvasWidth - 86, footerY + 153);
     ctx.textAlign = "left";
     ctx.restore();
   }
-
 
   function downloadVideoBlob(blob, title) {
     const mime = blob.type || state.videoRecorder?.mimeType || "video/webm";
@@ -1441,9 +1472,10 @@ import JSZip from "jszip";
         }
       };
 
-      const drawFrame = (elapsed) => {
+      const drawFrame = (elapsed, positionQ = 0) => {
         const shot = currentSystemShot(shots);
         const cursorX = cursorXWithinShot(shot);
+        const choirCue = choirCueAtQuarter(positionQ, voices);
         if (lastShot && shot.id !== lastShot.id) {
           previousShot = lastShot;
           previousCursorX = lastCursorX;
@@ -1455,12 +1487,12 @@ import JSZip from "jszip";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (previousShot && transitionStartedAt >= 0 && elapsed - transitionStartedAt < systemTransitionSeconds) {
           const blend = Math.max(0, Math.min(1, (elapsed - transitionStartedAt) / systemTransitionSeconds));
-          drawChoirSystem(ctx, previousShot, previousCursorX, 1 - blend, state.score.title, shots.length, voices);
-          drawChoirSystem(ctx, shot, cursorX, blend, state.score.title, shots.length, voices);
+          drawChoirSystem(ctx, previousShot, previousCursorX, 1 - blend, state.score.title, shots.length, voices, choirCue);
+          drawChoirSystem(ctx, shot, cursorX, blend, state.score.title, shots.length, voices, choirCue);
         } else {
           previousShot = null;
           transitionStartedAt = -1;
-          drawChoirSystem(ctx, shot, cursorX, 1, state.score.title, shots.length, voices);
+          drawChoirSystem(ctx, shot, cursorX, 1, state.score.title, shots.length, voices, choirCue);
         }
         lastShot = shot;
         lastCursorX = cursorX;
@@ -1469,7 +1501,7 @@ import JSZip from "jszip";
       // Set the playback position at the start of the score before the first frame.
       state.osmd.cursor?.reset?.();
       state.osmd.cursor?.update?.();
-      drawFrame(0);
+      drawFrame(0, 0);
 
       recorder.start(1000);
       const origin = context.currentTime + 0.18;
@@ -1488,10 +1520,12 @@ import JSZip from "jszip";
           const musicSeconds = Math.max(0, elapsed - offsetSeconds);
           const q = quartersAtSeconds(musicSeconds, tempos);
           syncCursor(q);
-          drawFrame(elapsed);
+          drawFrame(elapsed, q);
           progress.value = Math.min(100, 100 * elapsed / Math.max(0.1, total));
+          const cue = choirCueAtQuarter(q, voices);
+          updateChoirCueUI(cue);
           status.textContent = "Sistem " + (shots.findIndex((shot) => shot.id === lastShot?.id) + 1)
-            + " / " + shots.length + " · " + formatTime(elapsed) + " / " + formatTime(total);
+            + " / " + shots.length + " · " + cue.measureLabel + " · " + formatTime(elapsed) + " / " + formatTime(total);
           if (elapsed >= total + 0.35) {
             if (recorder.state === "recording") recorder.stop();
             return resolve();
