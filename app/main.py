@@ -280,6 +280,122 @@ def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution:
     finally:
         shutil.rmtree(build_dir, ignore_errors=True)
 
+
+def _build_voice_video_pack(
+    record: ScoreRecord,
+    archive_path: Path,
+    reference_bpm: float,
+    resolution: str,
+    video_format: str,
+    volume_by_voice: dict[str, int],
+) -> Path:
+    """Render one isolated-voice score video per detected part and bundle them."""
+    if not 30 <= float(reference_bpm) <= 240:
+        raise ValueError("Tempo-ul trebuie să fie între 30 și 240 BPM.")
+    if resolution not in {"1080p", "4k"}:
+        raise ValueError("Rezoluție video invalidă.")
+    if video_format not in {"mp4", "mov"}:
+        raise ValueError("Format video invalid.")
+
+    score = record.score
+    voices = [
+        voice for voice in (score.voice_order or list(score.part_names))
+        if voice in score.part_names
+    ]
+    if not voices:
+        raise ValueError("Partitura nu conține voci care pot fi exportate.")
+    score_path = Path(score.musicxml_path)
+    if not score_path.is_file() or score_path.stat().st_size == 0:
+        raise ValueError("MusicXML-ul normalizat nu mai există. Reimportă partitura.")
+
+    stems_dir = record.directory / "vocal-stems"
+    stem_inventory = list_vocal_stems(stems_dir, voices)
+    stem_by_voice = {
+        item["voice"]: item for item in stem_inventory.get("voices", [])
+    }
+    safe_title = "".join(
+        ch for ch in score.title if ch.isalnum() or ch in " -_"
+    ).strip()[:60] or "partitura"
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = archive_path.parent / (".voice-videos-" + uuid.uuid4().hex)
+    work_dir.mkdir(parents=False, exist_ok=False)
+
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "title": score.title,
+        "source_name": record.original_name,
+        "reference_bpm": float(reference_bpm),
+        "resolution": resolution,
+        "format": video_format,
+        "videos": [],
+        "audio_source_legend": {
+            "imported_singing_wav": "Voce cântată importată din OpenUtau/DiffSinger sau alt renderer vocal.",
+            "instrumental_synth_fallback": "Nu există un WAV cântat valid pentru această voce; audio-ul folosește synth-ul instrumental local.",
+        },
+        "privacy": "Generated locally. Score files and vocal WAVs are not uploaded to a cloud service.",
+    }
+
+    try:
+        with zipfile.ZipFile(
+            archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as archive:
+            for index, voice in enumerate(voices, start=1):
+                key = f"{index:02d}-{voice_slug(voice)}"
+                output_path = work_dir / f"{key}.{video_format}"
+                stem = stem_by_voice.get(voice, {})
+                audio_source = (
+                    "imported_singing_wav"
+                    if stem.get("usable")
+                    else "instrumental_synth_fallback"
+                )
+                result = render_score_video(
+                    score,
+                    score_path,
+                    output_path,
+                    reference_bpm=reference_bpm,
+                    resolution=resolution,
+                    voice=voice,
+                    audio_mode="isolated",
+                    volume_by_voice=volume_by_voice,
+                    vocal_stems_dir=stems_dir,
+                )
+                member_name = f"video/{key}.{video_format}"
+                archive.write(output_path, member_name)
+                manifest["videos"].append({
+                    "voice": voice,
+                    "file": member_name,
+                    "audio_source": audio_source,
+                    "audio_source_filename": stem.get("filename") if audio_source == "imported_singing_wav" else None,
+                    "duration_seconds": result.get("duration_seconds"),
+                    "bytes": result.get("bytes"),
+                    "renderer": result.get("renderer"),
+                })
+
+            archive.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2),
+            )
+            archive.writestr(
+                "README.txt",
+                "\n".join([
+                    f"VIDEO-URI SEPARATE PE VOCI — {score.title}",
+                    f"Tempo: {float(reference_bpm):g} BPM",
+                    f"Rezoluție: {resolution}",
+                    "",
+                    "Fiecare MP4 arată partitura unei singure voci și redă numai acea voce.",
+                    "Dacă există un WAV cântat importat și valid, acesta este folosit.",
+                    "Dacă nu există un WAV cântat pentru voce, audio-ul este synth instrumental, nu voce umană.",
+                    "Verifică manifest.json pentru sursa audio folosită de fiecare videoclip.",
+                    "Fișierele au fost generate local.",
+                ]),
+            )
+        return archive_path
+    except Exception:
+        archive_path.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
@@ -979,6 +1095,56 @@ async def create_rehearsal_pack(score_id: str, request: RehearsalPackRequest) ->
         ) from exc
     return FileResponse(output, media_type="application/zip", filename=output.name)
 
+
+
+class VoiceVideoPackRequest(BaseModel):
+    reference_bpm: float = Field(default=100, ge=30, le=240)
+    resolution: Literal["1080p", "4k"] = "1080p"
+    format: Literal["mp4", "mov"] = "mp4"
+    accept_reflowed_engraving: bool = False
+    volume_by_voice: dict[str, int] = Field(default_factory=dict)
+
+
+@app.post("/api/scores/{score_id}/voice-video-pack")
+async def create_voice_video_pack(score_id: str, request: VoiceVideoPackRequest) -> FileResponse:
+    record = get_score(score_id)
+    if not request.accept_reflowed_engraving:
+        raise HTTPException(
+            status_code=422,
+            detail="Confirmă explicit rearanjarea gravurii partiturii înainte de exportul video.",
+        )
+    voices = set(record.score.part_names)
+    volumes = _validate_voice_volumes(request.volume_by_voice, voices)
+    temporary_dir = Path(tempfile.mkdtemp(prefix="midi-mp4-voice-videos-"))
+    safe_title = "".join(
+        ch for ch in record.score.title if ch.isalnum() or ch in " -_"
+    ).strip().replace(" ", "_")[:80] or "partitura"
+    archive_path = temporary_dir / f"{safe_title}-voice-videos.zip"
+    try:
+        await run_in_threadpool(
+            _build_voice_video_pack,
+            record,
+            archive_path,
+            request.reference_bpm,
+            request.resolution,
+            request.format,
+            volumes,
+        )
+    except (ValueError, VideoExportError) as exc:
+        shutil.rmtree(temporary_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        shutil.rmtree(temporary_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Pachetul video pe voci nu a putut fi generat: " + str(exc)[:500],
+        ) from exc
+    return FileResponse(
+        archive_path,
+        media_type="application/zip",
+        filename=archive_path.name,
+        background=BackgroundTask(shutil.rmtree, str(temporary_dir), ignore_errors=True),
+    )
 
 class AudioExportError(RuntimeError):
     """A user-correctable local audio-export error."""
