@@ -111,6 +111,7 @@ try:
             """() => {
               const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
               return d?.scoreLoaded && d.mixStorageKey
+                && document.querySelector("#upload-status")?.textContent.startsWith("Import reușit:")
                 && d.voiceLevels?.Soprano === 65 && d.voiceLevels?.Alto === 82
                 && d.voiceLevels?.Tenor === 120 && d.voiceLevels?.Bass === 0
                 && d.voicePans?.Soprano === -65 && d.voicePans?.Alto === -20
@@ -121,6 +122,7 @@ try:
         restored = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
         if not (restored.get("mixStorageStatus", "").startswith("Mixul salvat")):
             failures.append("Saved mix was not restored with an explicit status: " + repr(restored))
+        original_mix_key = restored.get("mixStorageKey")
 
         # A second score with different MusicXML must get neutral defaults.
         original_xml = (ROOT / "demo-satb.musicxml").read_text(encoding="utf-8")
@@ -132,7 +134,10 @@ try:
             page.wait_for_function(
                 """() => {
                   const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
-                  return d?.scoreLoaded && d.mixStorageKey && d.mixStorageStatus?.startsWith("Mix nou");
+                  return d?.scoreLoaded && d.mixStorageKey
+                    && d.scoreTitle === "Partitură alternativă pentru test"
+                    && document.querySelector("#upload-status")?.textContent.includes("mixer-alt-demo.musicxml")
+                    && d.mixStorageStatus?.startsWith("Mix nou");
                 }""",
                 timeout=10_000,
             )
@@ -141,17 +146,22 @@ try:
                 failures.append("A different score inherited the prior score's volume settings: " + repr(alternate))
             if alternate.get("voicePans") != {voice: 0 for voice in ["Soprano", "Alto", "Tenor", "Bass"]}:
                 failures.append("A different score inherited the prior score's pan settings: " + repr(alternate))
+            if alternate.get("mixStorageKey") == original_mix_key:
+                failures.append("Different MusicXML scores unexpectedly resolved to the same mixer storage identity.")
         finally:
             alternate_path.unlink(missing_ok=True)
 
         # Re-import the original demo; its distinct saved mix must return.
         page.locator("#load-demo").click()
         page.wait_for_function(
-            """() => {
+            """(expectedKey) => {
               const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
-              return d?.scoreLoaded && d.voiceLevels?.Soprano === 65
+              return d?.scoreLoaded && d.scoreTitle === "Test cor SATB — două sisteme"
+                && document.querySelector("#upload-status")?.textContent.includes("demo-satb.musicxml")
+                && d.mixStorageKey === expectedKey && d.voiceLevels?.Soprano === 65
                 && d.voicePans?.Soprano === -65 && d.voicePans?.Bass === 70;
             }""",
+            arg=original_mix_key,
             timeout=10_000,
         )
 
