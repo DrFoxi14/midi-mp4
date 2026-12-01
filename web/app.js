@@ -20,20 +20,24 @@
   function clearError() { errorBanner.hidden = true; errorBanner.textContent = ""; }
   function canExportVideo() {
     return Boolean(state.scoreId && state.health && state.health.video_export_available
-      && $("accept-reflowed").checked && !state.videoJobId);
+      && $("accept-reflowed").checked && !state.videoJobId && !state.voiceVideoJobId);
   }
   function updateVideoExportAvailability() {
     const button = $("export-video");
     if (button) button.disabled = !canExportVideo();
+    const packButton = $("export-voice-videos");
+    if (packButton) packButton.disabled = !canExportVideo();
     if (!$("accept-reflowed").checked && state.scoreId && state.health?.video_export_available) {
       $("video-status").textContent = "Bifează confirmarea privind rearanjarea partiturii înainte de export.";
     }
   }
   function setBusy(busy, text) {
     $("browse").disabled = busy;
-    $("new-score").disabled = busy || Boolean(state.videoJobId);
+    $("new-score").disabled = busy || Boolean(state.videoJobId) || Boolean(state.voiceVideoJobId);
     const videoButton = $("export-video");
     if (videoButton) videoButton.disabled = busy || !canExportVideo();
+    const voiceVideoButton = $("export-voice-videos");
+    if (voiceVideoButton) voiceVideoButton.disabled = busy || !canExportVideo();
     uploadStatus.textContent = text || (busy ? "Procesez local…" : "Fișierul rămâne pe acest dispozitiv.");
   }
   function selectedVoices() {
@@ -91,6 +95,7 @@
       $("preview-video-mix").disabled = false;
       updateWorkflowNav(2);
       updateVideoMixExplanation();
+      updateVideoExportAvailability();
     } catch (err) {
       showError(err.message || String(err));
       uploadStatus.textContent = "Importul nu a reușit.";
@@ -1495,6 +1500,88 @@
     }
   }
 
+  async function createVoiceVideoPack() {
+    if (!state.scoreId || state.voiceVideoJobId) return;
+    if (!$("accept-reflowed").checked) {
+      $("voice-video-pack-status").textContent = "Bifează mai întâi confirmarea privind rearanjarea partiturii.";
+      return;
+    }
+    const button = $("export-voice-videos");
+    const scoreId = state.scoreId;
+    $("voice-video-pack-download").hidden = true;
+    $("voice-video-progress").value = 0;
+    button.disabled = true;
+    button.textContent = "Se pregătește…";
+    $("voice-video-pack-status").textContent = "Pornesc randarea locală pentru fiecare voce.";
+    try {
+      const response = await fetch("/api/scores/" + encodeURIComponent(scoreId) + "/voice-video-pack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference_bpm: Number($("tempo").value),
+          resolution: $("video-resolution").value,
+          format: $("voice-video-format").value,
+          accept_reflowed_engraving: $("accept-reflowed").checked,
+          volume_by_voice: volumeMapFor("video")
+        })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || "Nu am putut porni randarea videoclipurilor pe voci.");
+      state.voiceVideoJobId = result.job_id;
+      $("new-score").disabled = true;
+      button.textContent = "Se randează…";
+      $("voice-video-pack-status").textContent = "Job pornit. Poți urmări progresul fiecărei voci aici.";
+      updateVideoExportAvailability();
+      pollVoiceVideoPackJob();
+    } catch (err) {
+      $("voice-video-pack-status").textContent = err.message || String(err);
+      button.textContent = "↓ Generează toate videoclipurile pe voci";
+      updateVideoExportAvailability();
+    }
+  }
+
+  async function pollVoiceVideoPackJob() {
+    const jobId = state.voiceVideoJobId;
+    if (!jobId) return;
+    try {
+      const response = await fetch("/api/voice-video-jobs/" + encodeURIComponent(jobId));
+      const job = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(job.detail || "Nu pot citi progresul videoclipurilor pe voci.");
+      const percent = Math.round(Number(job.progress || 0) * 100);
+      $("voice-video-progress").value = percent;
+      $("voice-video-pack-status").textContent = percent + "% · " + (job.message || "Se procesează…");
+
+      if (job.status === "completed") {
+        state.voiceVideoJobId = null;
+        $("new-score").disabled = false;
+        $("export-voice-videos").textContent = "↓ Generează toate videoclipurile pe voci";
+        const link = $("voice-video-pack-download");
+        link.href = job.download_url;
+        link.download = job.filename || "voice-videos.zip";
+        link.hidden = false;
+        link.textContent = "↓ Descarcă ZIP-ul cu videoclipurile";
+        $("voice-video-progress").value = 100;
+        $("voice-video-pack-status").textContent = "Gata. ZIP-ul conține un clip izolat pentru fiecare voce și manifestul cu sursa audio folosită.";
+        updateVideoExportAvailability();
+        return;
+      }
+
+      if (job.status === "failed") {
+        state.voiceVideoJobId = null;
+        $("new-score").disabled = false;
+        $("export-voice-videos").textContent = "↻ Încearcă din nou";
+        $("voice-video-pack-status").textContent = job.error || job.message || "Randarea videoclipurilor pe voci a eșuat.";
+        updateVideoExportAvailability();
+        return;
+      }
+
+      window.setTimeout(() => pollVoiceVideoPackJob(), 1000);
+    } catch (err) {
+      $("voice-video-pack-status").textContent = (err.message || String(err)) + " Reîncerc verificarea progresului…";
+      window.setTimeout(() => pollVoiceVideoPackJob(), 2500);
+    }
+  }
+
   async function previewVideoMix() {
     if (!state.scoreId) return;
     const button = $("preview-video-mix");
@@ -2542,6 +2629,7 @@
   $("concert-add").addEventListener("click", addCurrentScoreToSetlist);
   $("concert-auto-next").addEventListener("change", persistAutoAdvanceSetting);
   $("create-pack").addEventListener("click", createRehearsalPack);
+  $("export-voice-videos").addEventListener("click", createVoiceVideoPack);
   $("intonation-file").addEventListener("change", () => {
     const file = $("intonation-file").files && $("intonation-file").files[0];
     $("intonation-status").textContent = file
@@ -2628,6 +2716,7 @@
     } else {
       $("video-status").textContent = "Export indisponibil până la instalarea dependențelor locale: " + missing.join(", ") + ". Vezi README.md.";
     }
+    updateVideoExportAvailability();
   }).catch(() => {
     $("video-status").textContent = "Nu pot verifica dependențele video. Repornește aplicația locală și reîncarcă pagina.";
   });

@@ -13,7 +13,7 @@
 </header>
 <main class="layout">
 <section class="workspace">
-  <div class="heading-row"><div><p class="eyebrow">SCORE WORKSTATION / 01</p><h1>Partitură în mișcare.</h1><p class="subheading">Importă o partitură SATB, verifică notele și generează MIDI local.</p></div><button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button></div>
+  <div class="heading-row"><div><p class="eyebrow">SCORE WORKSTATION / 01</p><h1>Partitură în mișcare.</h1><p class="subheading">Importă MSCZ, MusicXML, MXL sau MIDI, verifică partidele și generează materiale audio-video locale.</p></div><button id="new-score" class="button button-quiet" type="button">＋ Partitură nouă</button></div>
   <nav id="workflow-nav" class="workflow-nav" aria-label="Pașii de lucru">
     <button class="workflow-step is-active" type="button" data-workflow-step="1" data-workflow-target="dropzone" aria-current="step"><span class="workflow-number">01</span><span><strong>Importă</strong><small>Partitura</small></span></button>
     <button class="workflow-step" type="button" data-workflow-step="2" data-workflow-target="timeline-panel" disabled><span class="workflow-number">02</span><span><strong>Verifică și mixează</strong><small>Voci · niveluri · tempo</small></span></button>
@@ -22,11 +22,12 @@
   </nav>
   <p id="workflow-instructions" class="workflow-instructions" aria-live="polite">Pasul 1 din 4 — importă o partitură. După import, aplicația te conduce la verificare și mixaj.</p>
   <section id="dropzone" class="dropzone" tabindex="0" aria-label="Importă o partitură">
-    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mscz,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" hidden><div class="upload-symbol">↑</div>
-    <div><strong>Trage partitura aici</strong><p>MusicXML · MXL · MSCZ · PDF / foto scanată / ciornă (cu OMR-SATB local)</p></div>
+    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mscz,.mid,.midi,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" hidden><div class="upload-symbol">↑</div>
+    <div><strong>Trage partitura aici</strong><p>MSCZ · MusicXML · MXL · MIDI · PDF / foto scanată / ciornă (cu OMR-SATB local)</p></div>
     <button id="browse" type="button" class="button button-light">Alege fișierul</button>
     <p id="upload-status" class="upload-status" aria-live="polite">Fișierul rămâne pe acest dispozitiv.</p>
     <p id="omr-status" class="upload-status" aria-live="polite">Verific disponibilitatea importului OMR local…</p>
+      <p class="upload-status">MIDI: pentru separare SATB corectă, folosește câte un track pentru fiecare voce. O singură pistă polifonică nu poate fi împărțită sigur automat. Versurile și layout-ul de partitură nu sunt garantate.</p>
   </section>
   <div id="error-banner" class="error-banner" role="alert" hidden></div>
   <section id="score-panel" class="score-panel" hidden>
@@ -132,6 +133,14 @@
       <div class="video-export-actions"><button id="export-video" class="button button-primary" type="button" disabled>▶ Randează video</button><progress id="video-progress" max="100" value="0"></progress></div>
       <p id="video-status" class="video-status" aria-live="polite">Verific dependențele locale de randare…</p>
       <a id="video-download" class="video-download" hidden>↓ Descarcă video-ul generat</a>
+      <div class="voice-video-pack pack-export">
+        <div><strong>Generează câte un video pentru fiecare voce</strong><p>Un singur ZIP cu câte un MP4 separat pentru Soprano, Alto, Tenor și Bass (sau toate partidele detectate). Fiecare clip arată partitura vocii respective și redă doar acea voce. WAV-urile cântate importate sunt folosite; fără WAV, se aude synth instrumental.</p></div>
+        <label><span>Formatul videoclipurilor</span><select id="voice-video-format"><option value="mp4">MP4</option><option value="mov">MOV</option></select></label>
+        <button id="export-voice-videos" class="button button-primary" type="button" disabled>↓ Generează toate videoclipurile pe voci</button>
+        <progress id="voice-video-progress" max="100" value="0"></progress>
+        <p id="voice-video-pack-status" class="video-status" aria-live="polite">Importă partitura și confirmă rearanjarea gravurii pentru a activa exportul.</p>
+        <a id="voice-video-pack-download" class="video-download" hidden>↓ Descarcă ZIP-ul cu videoclipurile</a>
+      </div>
       <p class="video-disclaimer">Randarea video folosește Verovio pentru gravura digitală; aspectul poate diferi de pagina originală MuseScore. Pentru export sunt necesare dependențele video locale și FFmpeg. Nu se folosește cloud.</p>
       <div class="pack-export">
         <div><strong>Pachet complet pentru repetiție</strong><p>Un ZIP cu MusicXML, MIDI și WAV pentru SATB și fiecare voce, pagini offline pentru cântăreți, adnotări și raportul de verificare.</p></div>

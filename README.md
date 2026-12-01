@@ -60,10 +60,10 @@ The launcher does not install Homebrew, FFmpeg, or MuseScore automatically. With
 
 The web interface now guides the user through four stages:
 
-1. **Import the score** (MusicXML, MXL or MSCZ; PDF/image only when OMR-SATB is configured).
+1. **Import the score** (MSCZ, MusicXML, MXL, MIDI `.mid`/`.midi`; PDF/image only when OMR-SATB is configured). MIDI imports can lack lyrics and engraved notation layout; reliable SATB splitting requires a separate MIDI track per voice.
 2. **Check and mix**: inspect the score, set tempo, listen to the preview and adjust each part's fader. The fader value is a linear user level: 0% mutes a part, 50% halves its level, and 100% is the normal level.
 3. **Romanian singing**: choose a local female and male DiffSinger singer, generate a Romanian USTX project from the MusicXML lyrics, render the vocal WAV tracks in OpenUtau, then use MIDI-MP4's automatic local export import or upload WAV/ZIP files manually. Parts without an imported stem use the local synthesized fallback.
-4. **Preview and export video**: choose a lead voice and either *selected voice only* or *lead + accompaniment*. When a single voice is selected, changing the voice no longer resets the accompaniment mode. Use **Listen to the video mix** before rendering: it generates the same local audio route and fader settings as the video export, so the mix can be checked before spending time on a render.
+4. **Preview and export video**: choose a lead voice and either *selected voice only* or *lead + accompaniment*. When a single voice is selected, changing the voice no longer resets the accompaniment mode. Use **Listen to the video mix** before rendering: it generates the same local audio route and fader settings as the video export, so the mix can be checked before spending time on a render. The **Generate all videos per voice** action creates one ZIP with one isolated-part MP4/MOV for each detected voice. Each video uses an imported singing WAV when available; the ZIP manifest clearly identifies when a part had to fall back to the instrumental synth. The render runs as a background job with per-voice progress, and the ZIP remains available for redownload.
 
 In lead + accompaniment mode, the selected lead is kept in front and the remaining parts are quieter, but not intentionally muted. The exact balance still depends on the source vocal stems, synthesis timbre and fader settings; always audition the preview before the final export.
 
@@ -138,11 +138,12 @@ The app accepts local `.sf2` and `.sf3` files through the "Alege SoundFont local
 python -m pytest
 ```
 
-The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note merging, SATB mapping, per-voice mixer levels and validation, a minimal four-part MusicXML fixture, video timeline helpers, and API-level consent/voice validation. When the full local video toolchain is available, it also renders the tiny SATB fixture to an actual MP4 and verifies the output. This is a build smoke test, not proof of correctness for a broad library of real choral scores.
+The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note merging, SATB mapping, per-voice mixer levels and validation, a minimal four-part MusicXML fixture, video timeline helpers, and API-level consent/voice validation. It also verifies one isolated video per detected voice, the audio-source manifest, and the explicit engraving-consent gate. When the full local video toolchain is available, it also renders the tiny SATB fixture to an actual MP4 and verifies the output. This is a build smoke test, not proof of correctness for a broad library of real choral scores.
 
 ## Implemented
+- Generate a single ZIP containing one isolated MP4/MOV for every detected voice. The manifest distinguishes imported singing WAVs from the instrumental synth fallback. The render runs as a background job with progress and retained local downloads.
 
-- Import MusicXML `.musicxml`, `.xml`, compressed MusicXML `.mxl`, and MuseScore `.mscz` using the local MuseScore CLI for conversion. When OMR-SATB is configured locally, also import PDF scans and image files through its PDF/photo-to-MusicXML pipeline.
+- Import MusicXML `.musicxml`, `.xml`, compressed MusicXML `.mxl`, MIDI `.mid`/`.midi`, and MuseScore `.mscz`. MSCZ is converted with the local MuseScore CLI; MIDI is parsed with music21 and normalized to MusicXML. When OMR-SATB is configured locally, also import PDF scans and image files through its PDF/photo-to-MusicXML pipeline.
 - Parse notes, rests, durations, pitches, ties, measures and tempo-mark positions with music21.
 - Record original part order and apply SATB-name detection with an order-based fallback for common four-part exports.
 - Generate multitrack MIDI with independent Soprano, Alto, Tenor and Bass tracks; download the full file or individual voice files.
@@ -164,6 +165,8 @@ The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note 
 - Run video renders as local background jobs with progress and a download endpoint. The renderer lays out measures on a continuous horizontal strip and streams RGB frames directly to FFmpeg instead of writing a separate PNG file for every output frame.
 
 ## Known limitations
+
+- MIDI input carries note/timing events, not guaranteed lyrics or page layout. For reliable SATB separation, the MIDI should contain one track per voice.
 
 - **Video engraving is produced by Verovio.** It may look different from the original MuseScore page layout; exact layout preservation has not been claimed.
 - The current preview is an offline synthesized timbre, not a bundled sampled grand piano or a human-vocal synthesizer. Romanian USTX generation is automated, but no Romanian-trained voicebank, vocoder or headless neural renderer is bundled; OpenUtau performs the WAV rendering. The rule-based G2P pass may approximate Romanian phonemes when the selected singer lacks exact phones. MP3 export requires local FFmpeg with `libmp3lame`; WAV does not. In accompaniment mode the selected part is emphasized.
