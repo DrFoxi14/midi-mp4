@@ -21,7 +21,12 @@ import JSZip from "jszip";
     playbackDuration: 0,
     sourceXml: "",
     sourceName: "",
-    sourceType: ""
+    sourceType: "",
+    lastCursorQ: 0,
+    captureDestination: null,
+    videoRecorder: null,
+    videoRecording: false,
+    videoUrl: null
   };
 
   function canonicalVoice(name) {
@@ -58,55 +63,42 @@ import JSZip from "jszip";
 
     const partNodes = [...root.children].filter((node) => node.localName === "part");
     if (!partNodes.length) throw new Error("Partitura nu conține părți muzicale.");
+    const rawNames = partNodes.map((part, index) =>
+      partNamesById.get(part.getAttribute("id")) || part.getAttribute("id") || "Part " + (index + 1)
+    );
 
-    const assigned = new Map();
-    const used = new Set();
-    const rawNames = partNodes.map((part, index) => partNamesById.get(part.getAttribute("id")) || part.getAttribute("id") || "Part " + (index + 1));
-    rawNames.forEach((name, index) => {
-      const voice = canonicalVoice(name);
-      if (voice && !used.has(voice)) {
-        assigned.set(index, voice);
-        used.add(voice);
-      }
-    });
-    if (partNodes.length >= 3) {
-      rawNames.forEach((name, index) => {
-        if (assigned.has(index)) return;
-        const remaining = SATB.find((voice) => !used.has(voice));
-        if (remaining) {
-          assigned.set(index, remaining);
-          used.add(remaining);
-        } else {
-          assigned.set(index, "Part " + (index + 1));
-        }
-      });
-    } else {
-      rawNames.forEach((name, index) => {
-        if (!assigned.has(index)) assigned.set(index, "Part " + (index + 1));
-      });
-    }
-
-    const notes = [];
+    const rawNotes = [];
     const tempoMarks = [];
+    const groupInfo = new Map();
+    const clefsByPart = new Map();
     let totalQuarters = 0;
+
     for (let partIndex = 0; partIndex < partNodes.length; partIndex++) {
       const part = partNodes[partIndex];
-      const voice = assigned.get(partIndex);
       const partName = rawNames[partIndex];
       let divisions = 1;
       let partOffset = 0;
+      const staffClefs = new Map();
       const measures = [...part.children].filter((node) => node.localName === "measure");
+
       for (let measureIndex = 0; measureIndex < measures.length; measureIndex++) {
         const measure = measures[measureIndex];
         let cursor = 0;
         let lastOnset = 0;
         let measureEnd = 0;
+
         for (const element of [...measure.children]) {
           if (element.localName === "attributes") {
             const nextDivisions = Number(childText(element, "divisions"));
             if (Number.isFinite(nextDivisions) && nextDivisions > 0) divisions = nextDivisions;
+            for (const clefNode of [...element.children].filter((node) => node.localName === "clef")) {
+              const staffNumber = String(clefNode.getAttribute("number") || "1");
+              const sign = childText(clefNode, "sign").toUpperCase();
+              if (sign) staffClefs.set(staffNumber, sign);
+            }
             continue;
           }
+
           if (element.localName === "backup" || element.localName === "forward") {
             const amount = Number(childText(element, "duration")) / divisions;
             if (Number.isFinite(amount) && amount >= 0) {
@@ -115,6 +107,7 @@ import JSZip from "jszip";
             }
             continue;
           }
+
           if (element.localName === "direction") {
             const directionOffset = Number(childText(element, "offset") || 0) / divisions;
             const soundNode = [...element.children].find((node) => node.localName === "sound");
@@ -127,8 +120,8 @@ import JSZip from "jszip";
             }
             continue;
           }
-          if (element.localName !== "note") continue;
 
+          if (element.localName !== "note") continue;
           const durationRaw = Number(childText(element, "duration"));
           const durationQ = Number.isFinite(durationRaw) ? Math.max(0, durationRaw / divisions) : 0;
           const isChordTone = [...element.children].some((node) => node.localName === "chord");
@@ -140,15 +133,26 @@ import JSZip from "jszip";
           measureEnd = Math.max(measureEnd, startLocal + durationQ, cursor);
           if (durationQ <= 0) continue;
 
+          const staffNumber = String(childText(element, "staff") || "1");
+          const voiceId = String(childText(element, "voice") || "1");
+          const groupKey = partIndex + ":" + staffNumber + ":" + voiceId;
+          if (!groupInfo.has(groupKey)) {
+            groupInfo.set(groupKey, {
+              key: groupKey, part_index: partIndex, part_name: partName,
+              staff: staffNumber, voice_id: voiceId, pitches: []
+            });
+          }
           const restNode = [...element.children].find((node) => node.localName === "rest");
           if (restNode) {
-            notes.push({
-              voice, part_name: partName, pitch: null,
+            rawNotes.push({
+              group_key: groupKey, part_name: partName, pitch: null,
               start_q: partOffset + startLocal, duration_q: durationQ,
-              is_rest: true, tie: null, measure: measure.getAttribute("number") || String(measureIndex + 1)
+              is_rest: true, tie: null,
+              measure: measure.getAttribute("number") || String(measureIndex + 1)
             });
             continue;
           }
+
           const pitchNode = [...element.children].find((node) => node.localName === "pitch");
           if (!pitchNode) continue;
           const step = childText(pitchNode, "step").toUpperCase();
@@ -157,6 +161,8 @@ import JSZip from "jszip";
           const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[step];
           if (base === undefined || !Number.isFinite(octave)) continue;
           const pitch = (octave + 1) * 12 + base + alter;
+          groupInfo.get(groupKey).pitches.push(pitch);
+
           const tieElements = [
             ...[...element.children].filter((node) => node.localName === "tie"),
             ...(element.getElementsByTagNameNS("*", "tied") ? [...element.getElementsByTagNameNS("*", "tied")] : [])
@@ -164,16 +170,106 @@ import JSZip from "jszip";
           const tieTypes = new Set(tieElements.map((node) => node.getAttribute("type")).filter(Boolean));
           const tie = tieTypes.has("start") && tieTypes.has("stop") ? "continue"
             : tieTypes.has("start") ? "start" : tieTypes.has("stop") ? "stop" : null;
-          notes.push({
-            voice, part_name: partName, pitch,
+
+          rawNotes.push({
+            group_key: groupKey, part_name: partName, pitch,
             start_q: partOffset + startLocal, duration_q: durationQ,
-            is_rest: false, tie, measure: measure.getAttribute("number") || String(measureIndex + 1)
+            is_rest: false, tie,
+            measure: measure.getAttribute("number") || String(measureIndex + 1)
           });
         }
         partOffset += measureEnd;
       }
+
       totalQuarters = Math.max(totalQuarters, partOffset);
+      clefsByPart.set(partIndex, staffClefs);
     }
+
+    const median = (values) => {
+      const ordered = [...values].sort((a, b) => a - b);
+      if (!ordered.length) return 0;
+      const mid = Math.floor(ordered.length / 2);
+      return ordered.length % 2 ? ordered[mid] : (ordered[mid - 1] + ordered[mid]) / 2;
+    };
+    const groups = [...groupInfo.values()].map((group) => {
+      const clef = clefsByPart.get(group.part_index)?.get(group.staff) || "";
+      return { ...group, clef_sign: clef, median_pitch: median(group.pitches) };
+    });
+    const groupsPerPart = new Map();
+    for (const group of groups) groupsPerPart.set(group.part_index, (groupsPerPart.get(group.part_index) || 0) + 1);
+
+    const assignment = new Map();
+    const usedVoices = new Set();
+    const assign = (group, voice) => {
+      if (!group || !voice || usedVoices.has(voice) || assignment.has(group.key)) return false;
+      assignment.set(group.key, voice);
+      usedVoices.add(voice);
+      return true;
+    };
+
+    // Explicit part names take precedence when a part contains one notated voice.
+    for (const group of groups) {
+      if (groupsPerPart.get(group.part_index) !== 1) continue;
+      assign(group, canonicalVoice(group.part_name));
+    }
+
+    // SATB choir convention: treble-clef staves contain Soprano/Alto;
+    // bass-clef staves contain Tenor/Bass. Within each staff, the higher
+    // median pitch is the upper voice.
+    for (const sign of ["G", "F"]) {
+      const candidates = groups
+        .filter((group) => group.clef_sign === sign && !assignment.has(group.key))
+        .sort((a, b) => b.median_pitch - a.median_pitch);
+      const voicePair = sign === "G" ? ["Soprano", "Alto"] : ["Tenor", "Bass"];
+      for (let index = 0; index < Math.min(candidates.length, voicePair.length); index++) {
+        assign(candidates[index], voicePair[index]);
+      }
+    }
+
+    // For ordinary four-part exports without explicit clefs, infer the order
+    // from pitch range. The most sustained/central register is not guessed:
+    // use each group's median pitch only as a deterministic fallback.
+    const remaining = groups.filter((group) => !assignment.has(group.key))
+      .sort((a, b) => b.median_pitch - a.median_pitch);
+    const fallbackVoices = SATB.filter((voice) => !usedVoices.has(voice));
+    for (let index = 0; index < remaining.length && index < fallbackVoices.length; index++) {
+      assign(remaining[index], fallbackVoices[index]);
+    }
+    for (let index = 0; index < groups.length; index++) {
+      const group = groups[index];
+      if (!assignment.has(group.key)) assignment.set(group.key, "Part " + (index + 1));
+    }
+
+    const names = {};
+    const voiceMetadata = {};
+    for (const group of groups) {
+      const voice = assignment.get(group.key);
+      const groupCount = groupsPerPart.get(group.part_index) || 1;
+      const displayName = groupCount > 1
+        ? group.part_name + " · voce " + group.voice_id + " · portativ " + group.staff
+        : group.part_name;
+      names[voice] = displayName;
+      voiceMetadata[voice] = {
+        part_index: group.part_index,
+        staff: group.staff,
+        voice_id: group.voice_id,
+        clef_sign: group.clef_sign || (voice === "Soprano" || voice === "Alto" ? "G"
+          : voice === "Tenor" || voice === "Bass" ? "F" : "")
+      };
+    }
+
+    const notes = rawNotes.map((event) => ({
+      voice: assignment.get(event.group_key),
+      part_name: event.part_name,
+      pitch: event.pitch,
+      start_q: event.start_q,
+      duration_q: event.duration_q,
+      is_rest: event.is_rest,
+      tie: event.tie,
+      measure: event.measure,
+      staff: groupInfo.get(event.group_key)?.staff,
+      voice_id: groupInfo.get(event.group_key)?.voice_id
+    })).filter((event) => event.voice);
 
     notes.sort((a, b) => a.start_q - b.start_q || a.voice.localeCompare(b.voice) || (a.pitch ?? -1) - (b.pitch ?? -1));
     const uniqueTempos = new Map();
@@ -181,19 +277,17 @@ import JSZip from "jszip";
     let tempos = [...uniqueTempos.values()].sort((a, b) => a.start_q - b.start_q);
     if (!tempos.length || tempos[0].start_q > 0) tempos.unshift({ start_q: 0, bpm: tempos[0]?.bpm || 100 });
 
-    const names = {};
-    for (const [index, voice] of assigned.entries()) names[voice] = rawNames[index];
     const title = childText([...root.children].find((node) => node.localName === "work"), "work-title")
       || childText(root, "movement-title")
       || sourceName.replace(/\.[^.]+$/, "");
+    const voiceOrder = SATB.filter((voice) => Object.prototype.hasOwnProperty.call(names, voice));
     return {
-      title, part_names: names, voice_order: [...assigned.values()],
+      title, part_names: names, voice_order: voiceOrder, voice_metadata: voiceMetadata,
       notes, tempos, total_quarters: totalQuarters,
       note_count: notes.filter((event) => !event.is_rest && event.pitch !== null).length,
-      voices_found: [...new Set(notes.filter((event) => !event.is_rest).map((event) => event.voice))]
+      voices_found: voiceOrder.filter((voice) => notes.some((event) => event.voice === voice))
     };
   }
-
   async function getXmlFromFile(file) {
     const ext = file.name.toLowerCase().split(".").pop();
     if (ext === "xml" || ext === "musicxml") return await file.text();
@@ -238,6 +332,65 @@ import JSZip from "jszip";
       if (positionQ <= end) break;
     }
     return seconds;
+  }
+
+  function quartersAtSeconds(seconds, tempos) {
+    let remaining = Math.max(0, seconds);
+    const ordered = [...(tempos || [])].sort((a, b) => a.start_q - b.start_q);
+    if (!ordered.length) ordered.push({ start_q: 0, bpm: 100 });
+    if (ordered[0].start_q > 0) ordered.unshift({ start_q: 0, bpm: ordered[0].bpm });
+    for (let index = 0; index < ordered.length; index++) {
+      const current = ordered[index];
+      const next = ordered[index + 1];
+      const span = next ? Math.max(0, next.start_q - current.start_q) : Infinity;
+      const segmentSeconds = span * 60 / current.bpm;
+      if (remaining <= segmentSeconds) return current.start_q + remaining * current.bpm / 60;
+      remaining -= segmentSeconds;
+    }
+    return 0;
+  }
+
+  function cursorQuarter(cursor) {
+    const iterator = cursor && (cursor.iterator || cursor.Iterator);
+    const stamp = iterator && (
+      iterator.currentTimeStamp || iterator.CurrentSourceTimestamp ||
+      iterator.currentSourceTimestamp || iterator.CurrentTimeStamp
+    );
+    if (!stamp) return 0;
+    if (Number.isFinite(stamp.RealValue)) return stamp.RealValue * 4;
+    if (Number.isFinite(stamp.realValue)) return stamp.realValue * 4;
+    if (Number.isFinite(stamp.numerator) && Number.isFinite(stamp.denominator)) {
+      return (stamp.numerator / stamp.denominator) * 4;
+    }
+    return 0;
+  }
+
+  function syncCursor(positionQ) {
+    const cursor = state.osmd && state.osmd.cursor;
+    if (!cursor || typeof cursor.next !== "function") return;
+    try {
+      if (positionQ < state.lastCursorQ - 0.15) cursor.reset();
+      let current = cursorQuarter(cursor);
+      let steps = 0;
+      const tolerance = 0.035;
+      while (current < positionQ - tolerance && steps++ < 2500) {
+        const before = current;
+        cursor.next();
+        const next = cursorQuarter(cursor);
+        if (next > positionQ + tolerance) {
+          cursor.previous?.();
+          current = cursorQuarter(cursor);
+          break;
+        }
+        current = next;
+        if (current <= before && steps > 128) break;
+      }
+      cursor.update?.();
+      state.lastCursorQ = positionQ;
+      $("cursor-label").textContent = "Cursor: " + positionQ.toFixed(1) + " bătăi";
+    } catch (error) {
+      console.warn("Cursor sync failed", error);
+    }
   }
 
   function collapseTies(events) {
@@ -304,6 +457,69 @@ import JSZip from "jszip";
     $("error-banner").textContent = "";
   }
 
+  function prepareDisplayXml(xmlText, score) {
+    const doc = new DOMParser().parseFromString(xmlText, "application/xml");
+    const root = doc.documentElement;
+    if (!root || doc.querySelector("parsererror")) return xmlText;
+    const parts = [...root.children].filter((node) => node.localName === "part");
+    const desiredByPart = new Map();
+
+    for (const [voice, meta] of Object.entries(score.voice_metadata || {})) {
+      if (!meta || !Number.isInteger(Number(meta.part_index))) continue;
+      const desired = voice === "Soprano" || voice === "Alto" ? "G"
+        : voice === "Tenor" || voice === "Bass" ? "F" : "";
+      if (!desired) continue;
+      const key = Number(meta.part_index) + ":" + String(meta.staff || "1");
+      if (!desiredByPart.has(key)) desiredByPart.set(key, new Set());
+      desiredByPart.get(key).add(desired);
+    }
+
+    for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+      const part = parts[partIndex];
+      const staffTargets = new Map();
+      for (const [key, signs] of desiredByPart.entries()) {
+        const [partText, staffText] = key.split(":");
+        if (Number(partText) !== partIndex || signs.size !== 1) continue;
+        staffTargets.set(staffText, [...signs][0]);
+      }
+      if (!staffTargets.size) continue;
+      const measures = [...part.children].filter((node) => node.localName === "measure");
+      for (let measureIndex = 0; measureIndex < measures.length; measureIndex++) {
+        const measure = measures[measureIndex];
+        let attributes = [...measure.children].find((node) => node.localName === "attributes");
+        if (!attributes && measureIndex === 0) {
+          attributes = doc.createElement("attributes");
+          measure.insertBefore(attributes, measure.firstChild);
+        }
+        if (!attributes) continue;
+        for (const [staffNumber, sign] of staffTargets.entries()) {
+          let clef = [...attributes.children].find((node) =>
+            node.localName === "clef" && String(node.getAttribute("number") || "1") === staffNumber
+          );
+          if (!clef && measureIndex === 0) {
+            clef = doc.createElement("clef");
+            if (staffNumber !== "1") clef.setAttribute("number", staffNumber);
+            attributes.appendChild(clef);
+          }
+          if (!clef) continue;
+          let signNode = [...clef.children].find((node) => node.localName === "sign");
+          if (!signNode) {
+            signNode = doc.createElement("sign");
+            clef.appendChild(signNode);
+          }
+          signNode.textContent = sign;
+          let lineNode = [...clef.children].find((node) => node.localName === "line");
+          if (!lineNode) {
+            lineNode = doc.createElement("line");
+            clef.appendChild(lineNode);
+          }
+          lineNode.textContent = sign === "G" ? "2" : "4";
+        }
+      }
+    }
+    return new XMLSerializer().serializeToString(doc);
+  }
+
   async function renderScore(xmlText) {
     if (!window.opensheetmusicdisplay?.OpenSheetMusicDisplay) {
       throw new Error("Lipsește rendererul de partituri OSMD. Reîncarcă pagina după ce build-ul s-a terminat.");
@@ -316,13 +532,26 @@ import JSZip from "jszip";
       drawTitle: true,
       drawComposer: true,
       drawPartNames: true,
+      followCursor: true,
       pageFormat: "Endless",
       drawingParameters: "compacttight",
       newSystemFromXML: false
     });
-    await osmd.load(xmlText, state.score.title);
+    const displayXml = prepareDisplayXml(xmlText, state.score);
+    await osmd.load(displayXml, state.score.title);
     osmd.render();
     state.osmd = osmd;
+    state.lastCursorQ = 0;
+    try {
+      if (osmd.cursor) {
+        osmd.cursor.CursorOptions = { type: 1, color: "#ef5b70", alpha: 0.96, follow: true };
+        osmd.cursor.reset();
+        osmd.cursor.show();
+        osmd.cursor.update();
+      }
+    } catch (error) {
+      console.warn("OSMD cursor could not be initialized", error);
+    }
   }
 
   function showAnalysis(score) {
@@ -341,7 +570,9 @@ import JSZip from "jszip";
       const label = document.createElement("span");
       label.textContent = voice;
       const detail = document.createElement("span");
-      detail.textContent = score.part_names[voice] + " · " + (counts[voice] || 0) + " note";
+      const clef = score.voice_metadata?.[voice]?.clef_sign;
+      const clefLabel = clef === "G" ? " · cheia Sol" : clef === "F" ? " · cheia Fa" : "";
+      detail.textContent = score.part_names[voice] + clefLabel + " · " + (counts[voice] || 0) + " note";
       row.append(label, detail);
       panel.append(row);
     }
@@ -388,6 +619,8 @@ import JSZip from "jszip";
       $("score-meta").textContent = file.name + " · " + score.note_count + " note detectate · " + score.voice_order.length + " părți";
       $("preview-button").disabled = false;
       $("download-midi").disabled = false;
+      $("export-video").disabled = false;
+      $("video-status").textContent = "Gata pentru export. Formatul MP4/WebM se alege automat după capabilitățile browserului.";
       showAnalysis(score);
       $("upload-status").textContent = "Import reușit: " + file.name + " · procesat local";
       $("cursor-label").textContent = "Cursor: pregătit";
@@ -486,6 +719,7 @@ import JSZip from "jszip";
       gain.gain.exponentialRampToValueAtTime(0.0001, finish);
       oscillator.connect(gain);
       gain.connect(context.destination);
+      if (state.captureDestination) gain.connect(state.captureDestination);
       oscillator.start(onset);
       oscillator.stop(finish + 0.01);
       state.activeNodes.push(oscillator, gain);
@@ -523,24 +757,37 @@ import JSZip from "jszip";
       return;
     }
     for (const event of selectedEvents) {
-      const rawStart = secondsAtQuarter(event.start_q, tempos) + offsetSeconds;
-      const rawEnd = secondsAtQuarter(event.start_q + event.duration_q, tempos) + offsetSeconds;
-      if (rawEnd <= 0) continue;
-      const start = origin + Math.max(0, rawStart);
-      const end = origin + Math.max(0.04, rawEnd);
-      scheduleTone(context, event.pitch, start, end, 0.82);
+      const start = origin + secondsAtQuarter(event.start_q, tempos);
+      const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
+      scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
     }
+
     state.playbackStart = origin;
     state.playbackDuration = total;
+    state.lastCursorQ = 0;
+    try {
+      state.osmd?.cursor?.reset?.();
+      state.osmd?.cursor?.show?.();
+      state.osmd?.cursor?.update?.();
+    } catch (_) {}
     $("pause-button").disabled = false;
     $("cursor-label").textContent = "Cursor: redare";
     const update = () => {
       const elapsed = Math.max(0, context.currentTime - state.playbackStart);
+      const musicSeconds = Math.max(0, elapsed - offsetSeconds);
+      const q = quartersAtSeconds(musicSeconds, tempos);
+      syncCursor(q);
       const progress = total ? Math.min(100, 100 * elapsed / total) : 100;
       $("playback-progress").value = progress;
       $("playback-time").textContent = formatTime(elapsed) + " / " + formatTime(total);
-      if (elapsed >= total + 0.1) {
-        stopPlayback();
+      if (elapsed >= total + 0.12) {
+        state.animationFrame = 0;
+        for (const node of state.activeNodes) {
+          try { node.disconnect(); } catch (_) {}
+        }
+        state.activeNodes = [];
+        $("pause-button").disabled = true;
+        $("playback-progress").value = 100;
         $("cursor-label").textContent = "Cursor: final";
         $("piano-status").textContent = "Preview încheiat.";
         return;
@@ -549,6 +796,241 @@ import JSZip from "jszip";
     };
     state.animationFrame = requestAnimationFrame(update);
     $("piano-status").textContent = "Preview sintetizat local · " + voices.join(", ");
+  }
+
+
+  async function makeScoreImage() {
+    const svg = $("score-render").querySelector("svg");
+    if (!svg) throw new Error("Partitura nu este randată; importă din nou fișierul.");
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    if (!clone.getAttribute("width")) clone.setAttribute("width", String(svg.getBoundingClientRect().width));
+    if (!clone.getAttribute("height")) clone.setAttribute("height", String(svg.getBoundingClientRect().height));
+    const source = new XMLSerializer().serializeToString(clone);
+    const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
+    const image = new Image();
+    try {
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error("Nu am putut pregăti imaginea partiturii pentru video."));
+        image.src = url;
+      });
+      return { image, url, svg };
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+  }
+
+  function downloadVideoBlob(blob, title) {
+    const mime = blob.type || state.videoRecorder?.mimeType || "video/webm";
+    const extension = mime.includes("mp4") ? "mp4" : "webm";
+    const safeTitle = (title || "midi-mp4").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "").slice(0, 60) || "midi-mp4";
+    const url = URL.createObjectURL(blob);
+    const link = $("video-download");
+    if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+    state.videoUrl = url;
+    link.href = url;
+    link.download = safeTitle + "-SATB." + extension;
+    link.hidden = false;
+    link.textContent = "↓ Descarcă video (" + extension.toUpperCase() + ")";
+  }
+
+  async function exportScoreVideo() {
+    if (!state.score || !state.osmd) return;
+    if (state.videoRecording) return;
+    clearError();
+    const voices = selectedVoices();
+    if (!voices.length) {
+      showError("Selectează cel puțin o voce înainte de exportul video.");
+      return;
+    }
+    if (typeof MediaRecorder === "undefined" || !HTMLCanvasElement.prototype.captureStream) {
+      showError("Acest browser nu oferă MediaRecorder/canvas.captureStream pentru export video.");
+      return;
+    }
+
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      showError("Acest browser nu oferă Web Audio API pentru pista audio a videoclipului.");
+      return;
+    }
+
+    const button = $("export-video");
+    const status = $("video-status");
+    const progress = $("video-progress");
+    button.disabled = true;
+    $("preview-button").disabled = true;
+    $("new-score").disabled = true;
+    $("browse").disabled = true;
+    button.textContent = "Se înregistrează…";
+    $("video-download").hidden = true;
+    progress.value = 0;
+    state.videoRecording = true;
+    let snapshotUrl = null;
+    let canvasStream = null;
+    let recorder = null;
+    let audioDestination = null;
+    let stopAnimation = false;
+
+    try {
+      state.audioContext = state.audioContext || new AudioContextClass();
+      await state.audioContext.resume();
+      const context = state.audioContext;
+      const tempos = scaleTempos(state.score.tempos, Number($("tempo").value));
+      const total = secondsAtQuarter(state.score.total_quarters, tempos);
+      const offsetSeconds = Number($("offset").value) / 1000;
+      if (total > 900) throw new Error("Exportul video din browser este limitat la 15 minute.");
+      const selectedEvents = collapseTies(state.score.notes).filter((event) => voices.includes(event.voice));
+      if (!selectedEvents.length) throw new Error("Nu există note pentru vocile selectate.");
+      if (selectedEvents.length > 50000) throw new Error("Partitura are prea multe note pentru export video în browser.");
+
+      const snapshot = await makeScoreImage();
+      snapshotUrl = snapshot.url;
+      const image = snapshot.image;
+      const svgRect = snapshot.svg.getBoundingClientRect();
+      if (svgRect.width < 100 || svgRect.height < 50 || !image.naturalWidth || !image.naturalHeight) {
+        throw new Error("Dimensiunea partiturii nu permite exportul video.");
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = 1920;
+      canvas.height = 1080;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) throw new Error("Nu am putut crea suprafața video.");
+      const sourceScaleY = image.naturalHeight / svgRect.height;
+      const sourceScaleX = image.naturalWidth / svgRect.width;
+      const cropHeightCss = svgRect.width * 9 / 16;
+      const maxCropTop = Math.max(0, svgRect.height - cropHeightCss);
+      const cursorElement = state.osmd.cursor?.cursorElement;
+
+      const drawFrame = (elapsed) => {
+        ctx.fillStyle = "#f4f0e7";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        let cursorX = svgRect.width * Math.min(1, elapsed / Math.max(0.01, total));
+        let cursorY = Math.min(svgRect.height, elapsed / Math.max(0.01, total) * svgRect.height);
+        if (cursorElement?.getBoundingClientRect) {
+          const cursorRect = cursorElement.getBoundingClientRect();
+          if (cursorRect.width > 0 && cursorRect.height > 0) {
+            cursorX = cursorRect.left + cursorRect.width / 2 - svgRect.left;
+            cursorY = cursorRect.top + cursorRect.height / 2 - svgRect.top;
+          }
+        }
+        const cropTopCss = Math.max(0, Math.min(maxCropTop, cursorY - cropHeightCss * 0.42));
+        const sourceY = cropTopCss * sourceScaleY;
+        const sourceHeight = Math.min(image.naturalHeight - sourceY, cropHeightCss * sourceScaleY);
+        if (sourceHeight > 0) {
+          ctx.drawImage(image, 0, sourceY, image.naturalWidth, sourceHeight,
+            0, 0, canvas.width, Math.min(canvas.height, canvas.height * sourceHeight / (cropHeightCss * sourceScaleY)));
+        }
+        const x = Math.max(8, Math.min(canvas.width - 8, cursorX * sourceScaleX / image.naturalWidth * canvas.width));
+        ctx.save();
+        ctx.strokeStyle = "#ef5b70";
+        ctx.lineWidth = 5;
+        ctx.shadowColor = "rgba(120,20,40,.22)";
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        ctx.moveTo(x, 32);
+        ctx.lineTo(x, canvas.height - 32);
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      canvasStream = canvas.captureStream(30);
+      audioDestination = context.createMediaStreamDestination();
+      state.captureDestination = audioDestination;
+      for (const track of audioDestination.stream.getAudioTracks()) canvasStream.addTrack(track);
+
+      const mimeCandidates = [
+        "video/mp4",
+        "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
+        "video/webm"
+      ];
+      const supportedMime = mimeCandidates.find((mime) => MediaRecorder.isTypeSupported?.(mime));
+      if (!supportedMime) throw new Error("Browserul nu declară suport pentru MP4 sau WebM prin MediaRecorder.");
+      recorder = new MediaRecorder(canvasStream, {
+        mimeType: supportedMime,
+        videoBitsPerSecond: 8_000_000,
+        audioBitsPerSecond: 192_000
+      });
+      state.videoRecorder = recorder;
+      const chunks = [];
+      const stopped = new Promise((resolve, reject) => {
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size) chunks.push(event.data);
+        };
+        recorder.onerror = (event) => reject(event.error || new Error("Înregistrarea video a eșuat."));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || supportedMime }));
+      });
+
+      stopPlayback();
+      state.lastCursorQ = 0;
+      state.osmd.cursor?.reset?.();
+      state.osmd.cursor?.show?.();
+      state.osmd.cursor?.update?.();
+      drawFrame(0);
+      recorder.start(250);
+      const origin = context.currentTime + 0.18;
+      state.playbackStart = origin;
+      state.playbackDuration = total;
+      for (const event of selectedEvents) {
+        const start = origin + secondsAtQuarter(event.start_q, tempos);
+        const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
+        scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
+      }
+
+      status.textContent = "Înregistrez partitura și audio-ul în timp real. Lasă pagina deschisă și vizibilă.";
+      await new Promise((resolve) => {
+        const frame = () => {
+          if (stopAnimation) return resolve();
+          const elapsed = Math.max(0, context.currentTime - origin);
+          const musicSeconds = Math.max(0, elapsed - offsetSeconds);
+          const q = quartersAtSeconds(musicSeconds, tempos);
+          syncCursor(q);
+          drawFrame(elapsed);
+          progress.value = Math.min(100, 100 * elapsed / Math.max(0.1, total));
+          status.textContent = "Înregistrez video… " + formatTime(elapsed) + " / " + formatTime(total);
+          if (elapsed >= total + 0.35) {
+            stopAnimation = true;
+            if (recorder.state === "recording") recorder.stop();
+            return resolve();
+          }
+          state.animationFrame = requestAnimationFrame(frame);
+        };
+        state.animationFrame = requestAnimationFrame(frame);
+      });
+
+      const blob = await stopped;
+      if (!blob.size) throw new Error("Browserul a terminat înregistrarea, dar fișierul video este gol.");
+      downloadVideoBlob(blob, state.score.title);
+      progress.value = 100;
+      status.textContent = "Export gata · " + (blob.type.includes("mp4") ? "MP4" : "WebM") + " · " + (blob.size / (1024 * 1024)).toFixed(1) + " MB.";
+    } catch (error) {
+      if (recorder?.state === "recording") {
+        try { recorder.stop(); } catch (_) {}
+      }
+      status.textContent = error.message || String(error);
+      showError(error.message || String(error));
+    } finally {
+      cancelAnimationFrame(state.animationFrame);
+      state.animationFrame = 0;
+      state.captureDestination = null;
+      state.videoRecorder = null;
+      state.videoRecording = false;
+      for (const node of state.activeNodes) {
+        try { node.disconnect(); } catch (_) {}
+      }
+      state.activeNodes = [];
+      if (canvasStream) canvasStream.getTracks().forEach((track) => track.stop());
+      if (audioDestination) audioDestination.stream.getTracks().forEach((track) => track.stop());
+      if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
+      button.disabled = !state.score;
+      $("preview-button").disabled = !state.score;
+      $("new-score").disabled = false;
+      $("browse").disabled = false;
+      button.textContent = "▶ Exportă video";
+    }
   }
 
   async function loadDemo() {
@@ -564,9 +1046,12 @@ import JSZip from "jszip";
   }
 
   function reset() {
+    if (state.videoRecording) return;
     stopPlayback();
     state.score = null;
     state.osmd?.clear?.();
+    if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+    state.videoUrl = null;
     state.osmd = null;
     state.sourceXml = "";
     $("score-panel").hidden = true;
@@ -574,6 +1059,10 @@ import JSZip from "jszip";
     $("error-banner").hidden = true;
     $("preview-button").disabled = true;
     $("download-midi").disabled = true;
+    $("export-video").disabled = true;
+    $("video-progress").value = 0;
+    $("video-download").hidden = true;
+    $("video-status").textContent = "Importă o partitură pentru a exporta video.";
     document.querySelectorAll("[data-midi-voice]").forEach((button) => { button.disabled = true; });
     $("note-count").textContent = "—";
     $("duration").textContent = "—";
@@ -608,6 +1097,7 @@ import JSZip from "jszip";
     }
   });
   $("preview-button").addEventListener("click", playPreview);
+  $("export-video").addEventListener("click", exportScoreVideo);
   $("pause-button").addEventListener("click", stopPlayback);
   $("download-midi").addEventListener("click", () => downloadMidi("all"));
   document.querySelectorAll("[data-midi-voice]").forEach((button) => {
