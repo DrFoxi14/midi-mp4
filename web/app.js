@@ -25,6 +25,8 @@
   function updateVideoExportAvailability() {
     const button = $("export-video");
     if (button) button.disabled = !canExportVideo();
+    const packButton = $("export-voice-videos");
+    if (packButton) packButton.disabled = !canExportVideo();
     if (!$("accept-reflowed").checked && state.scoreId && state.health?.video_export_available) {
       $("video-status").textContent = "Bifează confirmarea privind rearanjarea partiturii înainte de export.";
     }
@@ -91,6 +93,7 @@
       $("preview-video-mix").disabled = false;
       updateWorkflowNav(2);
       updateVideoMixExplanation();
+      updateVideoExportAvailability();
     } catch (err) {
       showError(err.message || String(err));
       uploadStatus.textContent = "Importul nu a reușit.";
@@ -1495,6 +1498,52 @@
     }
   }
 
+  async function createVoiceVideoPack() {
+    if (!state.scoreId) return;
+    if (!$("accept-reflowed").checked) {
+      $("voice-video-pack-status").textContent = "Bifează mai întâi confirmarea privind rearanjarea partiturii.";
+      return;
+    }
+    const button = $("export-voice-videos");
+    const scoreId = state.scoreId;
+    button.disabled = true;
+    button.textContent = "Se randează…";
+    $("voice-video-pack-status").textContent = "Generez câte un clip izolat pentru fiecare voce și le adun într-un ZIP. Durata depinde de partitură și de rezoluție.";
+    try {
+      const response = await fetch("/api/scores/" + encodeURIComponent(scoreId) + "/voice-video-pack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference_bpm: Number($("tempo").value),
+          resolution: $("video-resolution").value,
+          format: $("voice-video-format").value,
+          accept_reflowed_engraving: $("accept-reflowed").checked,
+          volume_by_voice: volumeMapFor("video")
+        })
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.detail || "Nu am putut genera videoclipurile pe voci.");
+      }
+      const blob = await response.blob();
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const title = (state.score?.title || "partitura").replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "partitura";
+      link.href = href;
+      link.download = title + "-voice-videos.zip";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(href), 30000);
+      $("voice-video-pack-status").textContent = "Gata. ZIP-ul conține un videoclip izolat pentru fiecare voce detectată și manifestul cu sursa audio folosită.";
+    } catch (err) {
+      $("voice-video-pack-status").textContent = err.message || String(err);
+    } finally {
+      button.textContent = "↓ Generează toate videoclipurile pe voci";
+      updateVideoExportAvailability();
+    }
+  }
+
   async function previewVideoMix() {
     if (!state.scoreId) return;
     const button = $("preview-video-mix");
@@ -2307,6 +2356,7 @@
   $("concert-add").addEventListener("click", addCurrentScoreToSetlist);
   $("concert-auto-next").addEventListener("change", persistAutoAdvanceSetting);
   $("create-pack").addEventListener("click", createRehearsalPack);
+  $("export-voice-videos").addEventListener("click", createVoiceVideoPack);
   $("intonation-file").addEventListener("change", () => {
     const file = $("intonation-file").files && $("intonation-file").files[0];
     $("intonation-status").textContent = file
@@ -2387,6 +2437,7 @@
     } else {
       $("video-status").textContent = "Export indisponibil până la instalarea dependențelor locale: " + missing.join(", ") + ". Vezi README.md.";
     }
+    updateVideoExportAvailability();
   }).catch(() => {
     $("video-status").textContent = "Nu pot verifica dependențele video. Repornește aplicația locală și reîncarcă pagina.";
   });
