@@ -10,7 +10,7 @@
   "dependencies": {
     "@tonejs/midi": "^2.0.28",
     "jszip": "^3.10.1",
-    "opensheetmusicdisplay": "^2.2.1"
+    "opensheetmusicdisplay": "^2.3.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

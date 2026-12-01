@@ -8,7 +8,7 @@
   <title>MIDI-MP4 — Browser Studio</title>
   <link rel="stylesheet" href="./assets/styles.css">
   <script src="./vendor/osmd.js" defer></script>
-  <script src="./assets/app.js?v=20261201-audio-video-fix" defer></script>
+  <script src="./assets/app.js?v=20261201-choir-system" defer></script>
 </head>
 <body>
 <header class="topbar">
@@ -106,14 +106,20 @@
         <div><p class="eyebrow">VIDEO / 04</p><h2>Export video</h2></div>
         <span class="local-tag">FĂRĂ SERVER</span>
       </div>
-      <p>Înregistrează partitura cu cursorul sincronizat și preview-ul audio. Exportul folosește dimensiunea 1920 × 1080; browserul alege automat MP4 sau WebM, în funcție de codecurile disponibile.</p>
+      <p>Modul pentru cor păstrează împreună toate portativele unui sistem. Cursorul roșu urmărește notele, iar la trecerea la sistemul următor imaginea se schimbă lin, fără să sară de una singură la alt rând.</p>
+      <div class="choir-video-points">
+        <span>✓ Sistemul complet rămâne vizibil</span>
+        <span>✓ Măsurile curente sunt afișate</span>
+        <span>✓ Versurile rămân lângă note</span>
+      </div>
       <div class="video-export-actions">
-        <button id="export-video" class="button button-primary" type="button" disabled>▶ Exportă video</button>
+        <button id="export-video" class="button button-primary" type="button" disabled>▶ Exportă video pentru cor</button>
         <progress id="video-progress" max="100" value="0"></progress>
       </div>
-      <p id="video-status" class="video-status" aria-live="polite">Importă o partitură pentru a exporta video.</p>
+      <p id="video-status" class="video-status" aria-live="polite">Importă o partitură pentru a pregăti video-ul de cor.</p>
       <a id="video-download" class="video-download" hidden>↓ Descarcă video-ul generat</a>
-      <p class="video-disclaimer">Randarea se face în timp real. Lasă pagina deschisă și vizibilă pe durata exportului; durata videoclipului va fi apropiată de durata partiturii.</p>
+      <video id="video-preview" class="video-preview" controls playsinline preload="metadata" hidden></video>
+      <p class="video-disclaimer">Înainte de descărcare, poți verifica videoclipul aici. Înregistrarea se face în timp real; lasă pagina deschisă și vizibilă până apare previzualizarea.</p>
     </section>
   </section>
 
