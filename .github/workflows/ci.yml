@@ -31,6 +31,17 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Install local Chromium for real video export
         run: python -m playwright install --with-deps chromium
+      - name: Build static browser client
+        run: |
+          npm install --no-audit --no-fund
+          mkdir -p _site/assets _site/vendor
+          cp web/browser/index.html _site/index.html
+          cp web/browser/styles.css _site/assets/styles.css
+          cp web/browser/demo-satb.musicxml _site/demo-satb.musicxml
+          cp node_modules/opensheetmusicdisplay/build/opensheetmusicdisplay.min.js _site/vendor/osmd.js
+          npm run build:browser
+      - name: Test real browser audio and video
+        run: python tests/browser_smoke.py
       - name: Verify video toolchain
         run: |
           python - <<'PY'

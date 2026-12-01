@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Real-browser smoke test for the static MIDI-MP4 app.
+
+Build the site into _site first, then run this script. It checks that the
+SATB demo loads, Web Audio produces a non-silent signal, and MediaRecorder
+creates a non-empty playable video blob.
+"""
+from __future__ import annotations
+
+import os
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
+
+
+ROOT = Path(os.environ.get("BROWSER_SITE_DIR", "_site")).resolve()
+if not (ROOT / "index.html").is_file():
+    raise SystemExit(f"Browser build not found at {ROOT}. Run npm run build:browser first.")
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, _format, *args):
+        pass
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+url = f"http://127.0.0.1:{server.server_address[1]}/"
+failures: list[str] = []
+
+try:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            headless=True,
+            args=[
+                "--autoplay-policy=no-user-gesture-required",
+                "--use-fake-device-for-media-stream",
+            ],
+        )
+        page = browser.new_page()
+        page_errors: list[str] = []
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        page.goto(url, wait_until="networkidle")
+        page.locator("#load-demo").click()
+        page.wait_for_function(
+            """() => {
+              const panel = document.querySelector('#score-panel');
+              const diagnostics = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
+              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 4;
+            }""",
+            timeout=10_000,
+        )
+
+        page.locator("#preview-button").click()
+        try:
+            page.wait_for_function(
+                """() => {
+                  const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
+                  return d && d.audioContextState === 'running'
+                    && d.activeAudioNodes > 0 && d.audioRms > 0.0005;
+                }""",
+                timeout=5_000,
+            )
+        except PlaywrightTimeoutError:
+            diagnostics = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+            failures.append("Preview audio stayed silent or AudioContext did not run: " + repr(diagnostics))
+
+        page.locator("#pause-button").click()
+        page.locator("#export-video").click()
+        try:
+            page.wait_for_function(
+                """() => {
+                  const link = document.querySelector('#video-download');
+                  return link && !link.hidden && link.href.startsWith('blob:');
+                }""",
+                timeout=20_000,
+            )
+            video = page.evaluate(
+                """async () => {
+                  const link = document.querySelector('#video-download');
+                  const response = await fetch(link.href);
+                  const blob = await response.blob();
+                  return {size: blob.size, type: blob.type, filename: link.download};
+                }"""
+            )
+            if video["size"] < 1000:
+                failures.append("Video blob is unexpectedly small: " + repr(video))
+            if not (video["type"].startswith("video/mp4") or video["type"].startswith("video/webm")):
+                failures.append("Unexpected video MIME type: " + repr(video))
+        except PlaywrightTimeoutError:
+            status = page.locator("#video-status").inner_text()
+            error = page.locator("#error-banner").inner_text() if page.locator("#error-banner").is_visible() else ""
+            failures.append(f"Video export did not create a downloadable blob. Status={status!r}; error={error!r}")
+
+        if page_errors:
+            failures.append("Browser page errors: " + "; ".join(page_errors))
+
+        browser.close()
+finally:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+if failures:
+    print("BROWSER SMOKE TEST FAILED")
+    for failure in failures:
+        print(" - " + failure)
+    raise SystemExit(1)
+
+print("BROWSER SMOKE TEST PASSED: SATB demo loaded, Web Audio was non-silent, and video export produced a non-empty media blob.")
