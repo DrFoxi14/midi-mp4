@@ -29,7 +29,8 @@ import JSZip from "jszip";
     videoRecording: false,
     videoUrl: null,
     videoSystemTrace: [],
-    lastVoiceColorCounts: {}
+    lastVoiceColorCounts: {},
+    lastMetronomeTicks: 0
   };
 
   function canonicalVoice(name) {
@@ -1000,6 +1001,7 @@ import JSZip from "jszip";
   }
 
   function scheduleMetronome(context, origin, tempos) {
+    state.lastMetronomeTicks = 0;
     if (!$("metronome-enabled")?.checked || !state.score) return 0;
     const measures = state.score.measures || [];
     const sequence = measures.length ? measures : [{
@@ -1024,6 +1026,7 @@ import JSZip from "jszip";
         ticks++;
       }
     }
+    state.lastMetronomeTicks = ticks;
     return ticks;
   }
 
@@ -1831,6 +1834,7 @@ import JSZip from "jszip";
       selectedVoices: selectedVoices(),
       voiceColorCounts: { ...state.lastVoiceColorCounts },
       metronomeEnabled: Boolean($("metronome-enabled")?.checked),
+      metronomeTickCount: state.lastMetronomeTicks,
       audioContextState: state.audioContext?.state ?? "not-created",
       audioRms: audioRms(),
       activeAudioNodes: state.activeNodes.length,
