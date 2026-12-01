@@ -117,9 +117,8 @@ MIDI-MP4 can render each generated SATB USTX part to a separate PCM WAV through 
 The companion API is a separate project and is not bundled into this repository. It requires the .NET 8 SDK, the OpenUtau Core submodule, the same local DiffSinger voicebanks, and the required DiffSinger renderers/vocoders. One way to prepare it is:
 
 ~~~bash
-git clone --recurse-submodules https://github.com/stuffed-cat/openutau-api.git "$HOME/openutau-api"
-cd "$HOME/openutau-api"
-dotnet run --project src/OpenUtau.Api/OpenUtau.Api.csproj --urls http://127.0.0.1:5040
+chmod +x ./run-openutau-api.command
+./run-openutau-api.command
 ~~~
 
 Keep that process running while using MIDI-MP4. The MIDI-MP4 client checks the DiffSinger singer-discovery and renderer endpoints, then calls the API's per-part WAV renderer. The default endpoint is http://127.0.0.1:5040.
