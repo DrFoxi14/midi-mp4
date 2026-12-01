@@ -48,7 +48,6 @@ def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeyp
         }
 
     monkeypatch.setattr(main_module, "render_score_video", fake_render)
-    client = TestClient(main_module.app)
     response = client.post(
         f"/api/scores/{score_id}/voice-video-pack",
         json={
@@ -94,21 +93,30 @@ def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeyp
         )
 
 
+
+
+def _valid_wav_bytes() -> bytes:
+    from io import BytesIO
+    import wave
+
+    output = BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(22050)
+        wav.writeframes(b"\\x00\\x00" * 22050)
+    return output.getvalue()
+
 def test_voice_video_pack_marks_imported_singing_wav_per_voice(tmp_path, monkeypatch):
     record = _record(tmp_path)
-    stems_dir = record.directory / "vocal-stems"
-    stems_dir.mkdir()
-    vocal_stem_path(stems_dir, "Soprano").write_bytes(b"placeholder wav for render test")
-    vocal_stem_metadata_path(stems_dir, "Soprano").write_text(
-        json.dumps({
-            "voice": "Soprano",
-            "reference_bpm": 100,
-            "duration_seconds": 2.5,
-        }),
-        encoding="utf-8",
-    )
     score_id = "voice-video-human-stem-test"
     monkeypatch.setitem(main_module.scores, score_id, record)
+    client = TestClient(main_module.app)
+    uploaded = client.post(
+        f"/api/scores/{score_id}/vocal-stems/Soprano?reference_bpm=100",
+        files={"file": ("OpenUtau-Soprano.wav", _valid_wav_bytes(), "audio/wav")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
 
     def fake_render(score, musicxml_path, output_path, **options):
         output_path.write_bytes(b"fake video")
