@@ -1653,7 +1653,32 @@ import JSZip from "jszip";
     });
   });
   $("pause-button").addEventListener("click", stopPlayback);
-  $("download-midi").addEventListener("click", () => downloadMidi("all"));
+  document.querySelectorAll("[data-voice-preset]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const preset = button.dataset.voicePreset;
+      document.querySelectorAll(".voice-chip input").forEach((input) => {
+        input.checked = preset === "all" || input.value === preset;
+      });
+      document.querySelectorAll("[data-voice-preset]").forEach((item) => {
+        item.classList.toggle("preset-active", item === button);
+      });
+      updateChoirCueUI(choirCueAtQuarter(0, selectedVoices()));
+    });
+  });
+  document.querySelectorAll(".voice-chip input").forEach((input) => {
+    input.addEventListener("change", () => {
+      const checked = [...document.querySelectorAll(".voice-chip input:checked")].map((item) => item.value);
+      const allSelected = checked.length === 4;
+      document.querySelectorAll("[data-voice-preset]").forEach((button) => {
+        button.classList.toggle("preset-active",
+          (button.dataset.voicePreset === "all" && allSelected)
+          || (button.dataset.voicePreset !== "all" && checked.length === 1 && checked[0] === button.dataset.voicePreset)
+        );
+      });
+      updateChoirCueUI(choirCueAtQuarter(0, selectedVoices()));
+    });
+  });
+    $("download-midi").addEventListener("click", () => downloadMidi("all"));
   document.querySelectorAll("[data-midi-voice]").forEach((button) => {
     button.addEventListener("click", () => downloadMidi(button.dataset.midiVoice));
   });
