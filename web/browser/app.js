@@ -1165,8 +1165,11 @@ import JSZip from "jszip";
     link.download = safeTitle + "-SATB." + extension;
     link.hidden = false;
     link.textContent = "↓ Descarcă video (" + extension.toUpperCase() + ")";
+    const preview = $("video-preview");
+    preview.src = url;
+    preview.hidden = false;
+    preview.load();
   }
-
   async function exportScoreVideo() {
     if (!state.score || !state.osmd) return;
     if (state.videoRecording) return;
