@@ -73,6 +73,7 @@ import JSZip from "jszip";
     const tempoMarks = [];
     const groupInfo = new Map();
     const clefsByPart = new Map();
+    const measureTimelineByIndex = new Map();
     let totalQuarters = 0;
 
     for (let partIndex = 0; partIndex < partNodes.length; partIndex++) {
@@ -80,11 +81,15 @@ import JSZip from "jszip";
       const partName = rawNames[partIndex];
       let divisions = 1;
       let partOffset = 0;
+      let meterNumerator = 4;
+      let meterDenominator = 4;
       const staffClefs = new Map();
       const measures = [...part.children].filter((node) => node.localName === "measure");
 
       for (let measureIndex = 0; measureIndex < measures.length; measureIndex++) {
         const measure = measures[measureIndex];
+        const measureStartQ = partOffset;
+        const measureNumber = measure.getAttribute("number") || String(measureIndex + 1);
         let cursor = 0;
         let lastOnset = 0;
         let measureEnd = 0;
@@ -97,6 +102,18 @@ import JSZip from "jszip";
               const staffNumber = String(clefNode.getAttribute("number") || "1");
               const sign = childText(clefNode, "sign").toUpperCase();
               if (sign) staffClefs.set(staffNumber, sign);
+            }
+            const timeNode = [...element.children].find((node) => node.localName === "time");
+            if (timeNode) {
+              const beatsText = childText(timeNode, "beats");
+              const beatType = Number(childText(timeNode, "beat-type"));
+              const numerator = beatsText.split("+").map((part) => Number(part.trim()))
+                .filter((value) => Number.isFinite(value) && value > 0)
+                .reduce((sum, value) => sum + value, 0);
+              if (numerator > 0 && Number.isFinite(beatType) && beatType > 0) {
+                meterNumerator = numerator;
+                meterDenominator = beatType;
+              }
             }
             continue;
           }
@@ -144,13 +161,29 @@ import JSZip from "jszip";
               staff: staffNumber, voice_id: voiceId, pitches: []
             });
           }
+          const lyricEntries = [...element.children]
+            .filter((node) => node.localName === "lyric")
+            .map((lyricNode) => {
+              const text = [...lyricNode.children]
+                .filter((node) => node.localName === "text")
+                .map((node) => node.textContent?.trim() || "")
+                .filter(Boolean)
+                .join("");
+              return {
+                verse: String(lyricNode.getAttribute("number") || "1"),
+                text,
+                syllabic: childText(lyricNode, "syllabic") || "single"
+              };
+            })
+            .filter((lyric) => lyric.text);
+
           const restNode = [...element.children].find((node) => node.localName === "rest");
           if (restNode) {
             rawNotes.push({
               group_key: groupKey, part_name: partName, pitch: null,
               start_q: partOffset + startLocal, duration_q: durationQ,
-              is_rest: true, tie: null,
-              measure: measure.getAttribute("number") || String(measureIndex + 1)
+              is_rest: true, tie: null, lyrics: [],
+              measure: measureNumber
             });
             continue;
           }
@@ -176,11 +209,32 @@ import JSZip from "jszip";
           rawNotes.push({
             group_key: groupKey, part_name: partName, pitch,
             start_q: partOffset + startLocal, duration_q: durationQ,
-            is_rest: false, tie,
-            measure: measure.getAttribute("number") || String(measureIndex + 1)
+            is_rest: false, tie, lyrics: lyricEntries,
+            measure: measureNumber
           });
         }
-        partOffset += measureEnd;
+
+        const measureData = {
+          index: measureIndex,
+          number: measureNumber,
+          start_q: measureStartQ,
+          end_q: measureStartQ + Math.max(measureEnd, cursor),
+          numerator: meterNumerator,
+          denominator: meterDenominator
+        };
+        const existingMeasure = measureTimelineByIndex.get(measureIndex);
+        if (!existingMeasure) {
+          measureTimelineByIndex.set(measureIndex, measureData);
+        } else {
+          existingMeasure.start_q = Math.min(existingMeasure.start_q, measureData.start_q);
+          existingMeasure.end_q = Math.max(existingMeasure.end_q, measureData.end_q);
+          if (partIndex === 0) {
+            existingMeasure.number = measureData.number;
+            existingMeasure.numerator = measureData.numerator;
+            existingMeasure.denominator = measureData.denominator;
+          }
+        }
+        partOffset += Math.max(measureEnd, cursor);
       }
 
       totalQuarters = Math.max(totalQuarters, partOffset);
@@ -209,15 +263,11 @@ import JSZip from "jszip";
       return true;
     };
 
-    // Explicit part names take precedence when a part contains one notated voice.
     for (const group of groups) {
       if (groupsPerPart.get(group.part_index) !== 1) continue;
       assign(group, canonicalVoice(group.part_name));
     }
 
-    // SATB choir convention: treble-clef staves contain Soprano/Alto;
-    // bass-clef staves contain Tenor/Bass. Within each staff, the higher
-    // median pitch is the upper voice.
     for (const sign of ["G", "F"]) {
       const candidates = groups
         .filter((group) => group.clef_sign === sign && !assignment.has(group.key))
@@ -228,9 +278,6 @@ import JSZip from "jszip";
       }
     }
 
-    // For ordinary four-part exports without explicit clefs, infer the order
-    // from pitch range. The most sustained/central register is not guessed:
-    // use each group's median pitch only as a deterministic fallback.
     const remaining = groups.filter((group) => !assignment.has(group.key))
       .sort((a, b) => b.median_pitch - a.median_pitch);
     const fallbackVoices = SATB.filter((voice) => !usedVoices.has(voice));
@@ -268,6 +315,7 @@ import JSZip from "jszip";
       duration_q: event.duration_q,
       is_rest: event.is_rest,
       tie: event.tie,
+      lyrics: event.lyrics || [],
       measure: event.measure,
       staff: groupInfo.get(event.group_key)?.staff,
       voice_id: groupInfo.get(event.group_key)?.voice_id
@@ -279,13 +327,14 @@ import JSZip from "jszip";
     let tempos = [...uniqueTempos.values()].sort((a, b) => a.start_q - b.start_q);
     if (!tempos.length || tempos[0].start_q > 0) tempos.unshift({ start_q: 0, bpm: tempos[0]?.bpm || 100 });
 
+    const measureTimeline = [...measureTimelineByIndex.values()].sort((a, b) => a.start_q - b.start_q);
     const title = childText([...root.children].find((node) => node.localName === "work"), "work-title")
       || childText(root, "movement-title")
       || sourceName.replace(/\.[^.]+$/, "");
     const voiceOrder = SATB.filter((voice) => Object.prototype.hasOwnProperty.call(names, voice));
     return {
       title, part_names: names, voice_order: voiceOrder, voice_metadata: voiceMetadata,
-      notes, tempos, total_quarters: totalQuarters,
+      notes, tempos, measures: measureTimeline, total_quarters: totalQuarters,
       note_count: notes.filter((event) => !event.is_rest && event.pitch !== null).length,
       voices_found: voiceOrder.filter((voice) => notes.some((event) => event.voice === voice))
     };
