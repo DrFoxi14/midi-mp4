@@ -36,6 +36,8 @@
     $("new-score").disabled = busy || Boolean(state.videoJobId);
     const videoButton = $("export-video");
     if (videoButton) videoButton.disabled = busy || !canExportVideo();
+    const voiceVideoButton = $("export-voice-videos");
+    if (voiceVideoButton) voiceVideoButton.disabled = busy || !canExportVideo();
     uploadStatus.textContent = text || (busy ? "Procesez local…" : "Fișierul rămâne pe acest dispozitiv.");
   }
   function selectedVoices() {
