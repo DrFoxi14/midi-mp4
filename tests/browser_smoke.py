@@ -59,6 +59,15 @@ try:
             timeout=10_000,
         )
 
+        page.locator('[data-voice-preset="Alto"]').click()
+        selected = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().selectedVoices")
+        if selected != ["Alto"]:
+            failures.append("Solo Alto preset did not isolate the Alto voice: " + repr(selected))
+        page.locator('[data-voice-preset="all"]').click()
+        selected = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().selectedVoices")
+        if len(selected or []) != 4:
+            failures.append("Full choir preset did not select all four voices: " + repr(selected))
+
         page.locator("#preview-button").click()
         try:
             page.wait_for_function(
@@ -67,7 +76,8 @@ try:
                   const measure = document.querySelector('#measure-now');
                   return lyric && !lyric.classList.contains('lyric-empty')
                     && lyric.textContent.includes('Al')
-                    && measure && measure.textContent.includes('Măsura 1');
+                    && measure && measure.textContent.includes('Măsura 1')
+                    && measure.textContent.includes('Bătaia 1/4');
                 }""",
                 timeout=5_000,
             )
@@ -138,4 +148,4 @@ if failures:
         print(" - " + failure)
     raise SystemExit(1)
 
-print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, Web Audio was non-silent, and video export produced a non-empty blob that followed both systems.")
+print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, all four/solo voice presets worked, lyric and beat cues updated, Web Audio was non-silent, and the video followed both systems.")
