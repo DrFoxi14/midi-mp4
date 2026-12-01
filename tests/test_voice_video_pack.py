@@ -67,6 +67,10 @@ def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeyp
     response = client.get(status.json()["download_url"])
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/zip")
+    # Completed packs remain available in the local exports folder after a download.
+    second_download = client.get(status.json()["download_url"])
+    assert second_download.status_code == 200
+    assert second_download.content == response.content
     assert len(calls) == 4
     assert [call["voice"] for call in calls] == ["Soprano", "Alto", "Tenor", "Bass"]
     assert all(call["audio_mode"] == "isolated" for call in calls)
