@@ -427,7 +427,7 @@ def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any
         safe_title = "".join(
             ch for ch in record.score.title if ch.isalnum() or ch in " -_"
         ).strip().replace(" ", "_")[:80] or "partitura"
-        filename = f"{safe_title}-voice-videos-{job_id[:8]}.{options['format']}.zip"
+        filename = f"{safe_title}-voice-videos-{job_id[:8]}.zip"
         output_path = work_dir / filename
 
         def update_progress(value: float, message: str) -> None:
