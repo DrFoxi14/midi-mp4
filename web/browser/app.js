@@ -2029,6 +2029,7 @@ import JSZip from "jszip";
   window.__MIDI_MP4_DIAGNOSTICS__ = {
     snapshot: () => ({
       scoreLoaded: Boolean(state.score),
+      scoreTitle: state.score?.title ?? "",
       totalQuarters: state.score?.total_quarters ?? 0,
       noteCount: state.score?.note_count ?? 0,
       measureCount: state.score?.measures?.length ?? 0,
