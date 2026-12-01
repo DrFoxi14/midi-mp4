@@ -27,7 +27,8 @@ import JSZip from "jszip";
     captureDestination: null,
     videoRecorder: null,
     videoRecording: false,
-    videoUrl: null
+    videoUrl: null,
+    videoSystemTrace: []
   };
 
   function canonicalVoice(name) {
@@ -536,7 +537,7 @@ import JSZip from "jszip";
       followCursor: true,
       pageFormat: "Endless",
       drawingParameters: "compacttight",
-      newSystemFromXML: false
+      newSystemFromXML: true
     });
     const displayXml = prepareDisplayXml(xmlText, state.score);
     await osmd.load(displayXml, state.score.title);
@@ -856,12 +857,32 @@ import JSZip from "jszip";
   }
 
 
-  async function makeScoreImage() {
-    const svg = $("score-render").querySelector("svg");
-    if (!svg) throw new Error("Partitura nu este randată; importă din nou fișierul.");
+  function osmdGraphicSheet() {
+    return state.osmd?.GraphicSheet || state.osmd?.graphic || null;
+  }
+
+  function svgElementForMeasure(measure) {
+    try {
+      const element = measure?.getSVGGElement?.() || measure?.svgGElement;
+      if (element?.ownerSVGElement) return element;
+      const id = measure?.getSVGGElementId?.();
+      if (id) {
+        const found = $("score-render").querySelector("#" + CSS.escape(id));
+        if (found?.ownerSVGElement) return found;
+      }
+    } catch (error) {
+      console.warn("Could not access a rendered measure group", error);
+    }
+    return null;
+  }
+
+  async function makeSvgImage(svg) {
+    const bounds = svg.getBoundingClientRect();
+    if (bounds.width < 100 || bounds.height < 50) {
+      throw new Error("O pagină a partiturii nu are dimensiuni valide pentru video.");
+    }
     const clone = svg.cloneNode(true);
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    const bounds = svg.getBoundingClientRect();
     const pixelWidth = Math.max(1, Math.ceil(bounds.width * 2));
     const pixelHeight = Math.max(1, Math.ceil(bounds.height * 2));
     const viewBox = clone.getAttribute("viewBox");
@@ -874,15 +895,263 @@ import JSZip from "jszip";
     try {
       await new Promise((resolve, reject) => {
         image.onload = resolve;
-        image.onerror = () => reject(new Error("Nu am putut pregăti imaginea partiturii pentru video."));
+        image.onerror = () => reject(new Error("Nu am putut rasteriza pagina partiturii pentru video."));
         image.src = url;
       });
-      return { image, url, svg };
+      return { image, url, svg, bounds };
     } catch (error) {
       URL.revokeObjectURL(url);
       throw error;
     }
   }
+
+  async function makeSystemShots() {
+    const graphic = osmdGraphicSheet();
+    if (!graphic) throw new Error("OpenSheetMusicDisplay nu a expus structura grafică a partiturii.");
+    let systems = (graphic.MusicPages || []).flatMap((page) => page.MusicSystems || []);
+    if (!systems.length) {
+      const seen = new Set();
+      systems = (graphic.MeasureList || []).flatMap((row) => row || [])
+        .map((measure) => measure?.ParentMusicSystem)
+        .filter((system) => {
+          const id = system?.Id ?? system?.id;
+          if (!system || seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        });
+    }
+    if (!systems.length) throw new Error("Nu am putut identifica sistemele muzicale din partitură.");
+
+    const imageCache = new Map();
+    const shots = [];
+    for (let index = 0; index < systems.length; index++) {
+      const system = systems[index];
+      const systemId = system.Id ?? system.id ?? index;
+      const measures = (system.GraphicalMeasures || []).flat().filter(Boolean);
+      const graphicMeasures = measures.length
+        ? measures
+        : (graphic.MeasureList || []).flat().filter((measure) =>
+            measure?.ParentMusicSystem && (measure.ParentMusicSystem.Id ?? measure.ParentMusicSystem.id) === systemId
+          );
+      const entries = graphicMeasures
+        .map((measure) => ({ measure, element: svgElementForMeasure(measure) }))
+        .filter((entry) => entry.element?.ownerSVGElement);
+      if (!entries.length) continue;
+
+      const svg = entries[0].element.ownerSVGElement;
+      const svgRect = svg.getBoundingClientRect();
+      const samePageEntries = entries.filter((entry) => entry.element.ownerSVGElement === svg);
+      const rectangles = samePageEntries.map((entry) => entry.element.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0);
+      if (!rectangles.length) continue;
+
+      // A system is the complete horizontal line of music across every staff.
+      // Crop bounds come from OSMD's actual measure groups, not from scroll or
+      // cursor screen coordinates. That prevents the score image and cursor
+      // from drifting apart when the viewport moves to another system.
+      const left = Math.min(...rectangles.map((rect) => rect.left)) - svgRect.left;
+      const top = Math.min(...rectangles.map((rect) => rect.top)) - svgRect.top;
+      const right = Math.max(...rectangles.map((rect) => rect.right)) - svgRect.left;
+      const bottom = Math.max(...rectangles.map((rect) => rect.bottom)) - svgRect.top;
+      const padding = { left: 18, top: 16, right: 20, bottom: 20 };
+      const crop = {
+        left: Math.max(0, left - padding.left),
+        top: Math.max(0, top - padding.top),
+        width: Math.min(svgRect.width, right + padding.right) - Math.max(0, left - padding.left),
+        height: Math.min(svgRect.height, bottom + padding.bottom) - Math.max(0, top - padding.top)
+      };
+      if (!(crop.width > 100 && crop.height > 40)) continue;
+
+      const measureNumbers = samePageEntries.map((entry) => Number(entry.measure.MeasureNumber))
+        .filter((number) => Number.isFinite(number) && number > 0);
+      const imageKey = svg;
+      if (!imageCache.has(imageKey)) imageCache.set(imageKey, makeSvgImage(svg));
+      shots.push({
+        id: systemId,
+        system,
+        index: shots.length,
+        svg,
+        svgRect,
+        crop,
+        measureStart: measureNumbers.length ? Math.min(...measureNumbers) : null,
+        measureEnd: measureNumbers.length ? Math.max(...measureNumbers) : null,
+        imagePromise: imageCache.get(imageKey)
+      });
+    }
+    if (!shots.length) {
+      throw new Error("Nu am găsit grupurile SVG ale sistemelor. Verifică dacă browserul a încărcat rendererul OSMD.");
+    }
+    for (const shot of shots) {
+      shot.snapshot = await shot.imagePromise;
+      shot.image = shot.snapshot.image;
+      shot.svgRect = shot.snapshot.bounds;
+      shot.scaleX = shot.image.naturalWidth / shot.svgRect.width;
+      shot.scaleY = shot.image.naturalHeight / shot.svgRect.height;
+      shot.sourceCrop = {
+        x: shot.crop.left * shot.scaleX,
+        y: shot.crop.top * shot.scaleY,
+        width: shot.crop.width * shot.scaleX,
+        height: shot.crop.height * shot.scaleY
+      };
+    }
+    return shots;
+  }
+
+  function currentSystemShot(shots) {
+    const graphic = osmdGraphicSheet();
+    const cursor = state.osmd?.cursor;
+    const iterator = cursor?.iterator || cursor?.Iterator;
+    const measureIndex = iterator?.CurrentMeasureIndex ?? iterator?.currentMeasureIndex;
+    if (Number.isFinite(measureIndex)) {
+      const measureRow = graphic?.MeasureList?.[measureIndex] || [];
+      const measure = measureRow.find((item) => item?.ParentMusicSystem);
+      const currentSystemId = measure?.ParentMusicSystem?.Id ?? measure?.ParentMusicSystem?.id;
+      if (currentSystemId !== undefined) {
+        const match = shots.find((shot) => shot.id === currentSystemId);
+        if (match) return match;
+      }
+    }
+    const pageNumber = cursor?.currentPageNumber;
+    if (Number.isFinite(pageNumber)) {
+      const pageSystems = (graphic?.MusicPages || []).find((page) => page.PageNumber === pageNumber)?.MusicSystems || [];
+      const firstPageSystemId = pageSystems[0]?.Id ?? pageSystems[0]?.id;
+      const match = shots.find((shot) => shot.id === firstPageSystemId);
+      if (match) return match;
+    }
+    return shots[0];
+  }
+
+  function cursorXWithinShot(shot) {
+    const cursor = state.osmd?.cursor;
+    const noteElements = (cursor?.GNotesUnderCursor?.() || [])
+      .map((note) => {
+        try { return note.getSVGGElement?.() || (note.getSVGId?.() ? $("score-render").querySelector("#" + CSS.escape(note.getSVGId())) : null); }
+        catch (_) { return null; }
+      })
+      .filter((element) => element?.ownerSVGElement === shot.svg);
+    const centers = noteElements.map((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.left + rect.width / 2 - shot.svgRect.left;
+    }).filter((value) => Number.isFinite(value));
+    if (centers.length) {
+      centers.sort((a, b) => a - b);
+      return centers[Math.floor(centers.length / 2)];
+    }
+    const cursorElement = cursor?.cursorElement;
+    if (cursorElement && cursorElement.style.display !== "none") {
+      const rect = cursorElement.getBoundingClientRect();
+      if (rect.width > 0) return rect.left + rect.width / 2 - shot.svgRect.left;
+    }
+    return shot.crop.left + 20;
+  }
+
+  function drawChoirSystem(ctx, shot, cursorX, alpha, scoreTitle, totalSystems, selectedVoices) {
+    const canvasWidth = ctx.canvas.width;
+    const canvasHeight = ctx.canvas.height;
+    const headerHeight = 132;
+    const footerHeight = 100;
+    const stage = {
+      x: 86,
+      y: headerHeight + 34,
+      width: canvasWidth - 172,
+      height: canvasHeight - headerHeight - footerHeight - 70
+    };
+    const source = shot.sourceCrop;
+    const fitScale = Math.min(stage.width / source.width, stage.height / source.height);
+    const drawWidth = source.width * fitScale;
+    const drawHeight = source.height * fitScale;
+    const drawX = (canvasWidth - drawWidth) / 2;
+    const drawY = stage.y + (stage.height - drawHeight) / 2;
+    const sourceCursorX = cursorX * shot.scaleX;
+    const outputCursorX = drawX + (sourceCursorX - source.x) * fitScale;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = "#F5F1E8";
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+    // High-contrast header for choir members: title, system and measure range.
+    ctx.fillStyle = "#16232B";
+    ctx.fillRect(0, 0, canvasWidth, headerHeight);
+    ctx.fillStyle = "#A6E7C3";
+    ctx.font = "700 18px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("MIDI–MP4  /  COR SATB", 86, 38);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 34px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText(String(scoreTitle || "Partitură SATB").slice(0, 58), 86, 82);
+    ctx.fillStyle = "#D2DCE0";
+    ctx.font = "600 19px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("SISTEM " + (shot.index + 1) + " / " + totalSystems, canvasWidth - 86, 56);
+    const measureLabel = shot.measureStart !== null
+      ? (shot.measureStart === shot.measureEnd ? "MĂSURA " + shot.measureStart : "MĂSURI " + shot.measureStart + "–" + shot.measureEnd)
+      : "PARTITURĂ SINCRONIZATĂ";
+    ctx.fillStyle = "#A6E7C3";
+    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText(measureLabel, canvasWidth - 86, 88);
+    ctx.textAlign = "left";
+
+    // Large, centered full system. Both treble and bass staves stay on screen.
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(drawX - 18, drawY - 16, drawWidth + 36, drawHeight + 32);
+    ctx.drawImage(
+      shot.image,
+      source.x, source.y, source.width, source.height,
+      drawX, drawY, drawWidth, drawHeight
+    );
+
+    // A soft translucent reading guide plus a high-contrast vertical line.
+    const cursorInRange = outputCursorX >= drawX - 2 && outputCursorX <= drawX + drawWidth + 2;
+    if (cursorInRange) {
+      ctx.fillStyle = "rgba(224, 67, 82, 0.13)";
+      ctx.fillRect(outputCursorX - 12, drawY - 12, 24, drawHeight + 24);
+      ctx.strokeStyle = "#D7354A";
+      ctx.lineWidth = 5;
+      ctx.shadowColor = "rgba(120, 25, 38, 0.24)";
+      ctx.shadowBlur = 7;
+      ctx.beginPath();
+      ctx.moveTo(outputCursorX, drawY - 16);
+      ctx.lineTo(outputCursorX, drawY + drawHeight + 16);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#D7354A";
+      ctx.beginPath();
+      ctx.moveTo(outputCursorX - 11, drawY - 22);
+      ctx.lineTo(outputCursorX + 11, drawY - 22);
+      ctx.lineTo(outputCursorX, drawY - 7);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Fixed voice legend and unobtrusive reading progress.
+    const footerY = canvasHeight - footerHeight;
+    ctx.fillStyle = "#E8E3D9";
+    ctx.fillRect(0, footerY, canvasWidth, footerHeight);
+    const voiceNames = [
+      ["SOPRANO", "#A63B50"],
+      ["ALTO", "#7652A1"],
+      ["TENOR", "#345F9D"],
+      ["BAS", "#28755B"]
+    ].filter(([name]) => selectedVoices.some((voice) => voice.toLowerCase() === name.toLowerCase() || (name === "BAS" && voice === "Bass")));
+    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, sans-serif";
+    let x = 86;
+    for (const [name, color] of voiceNames) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x + 7, footerY + 36, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#26333A";
+      ctx.fillText(name, x + 24, footerY + 42);
+      x += 190;
+    }
+    ctx.fillStyle = "#73808A";
+    ctx.font = "500 14px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("Urmărește linia roșie; sistemul următor apare la schimbarea rândului muzical.", canvasWidth - 86, footerY + 42);
+    ctx.textAlign = "left";
+    ctx.restore();
+  }
+
 
   function downloadVideoBlob(blob, title) {
     const mime = blob.type || state.videoRecorder?.mimeType || "video/webm";
@@ -919,15 +1188,17 @@ import JSZip from "jszip";
     $("preview-button").disabled = true;
     $("new-score").disabled = true;
     $("browse").disabled = true;
-    button.textContent = "Se înregistrează…";
+    button.textContent = "Pregătesc sistemele…";
     $("video-download").hidden = true;
+    $("video-preview").hidden = true;
     progress.value = 0;
     state.videoRecording = true;
-    let snapshotUrl = null;
+    state.videoSystemTrace = [];
     let canvasStream = null;
     let recorder = null;
     let audioDestination = null;
-    let stopAnimation = false;
+    let previousFollowCursor;
+    let followCursorChanged = false;
 
     try {
       const audio = await ensureAudioContext();
@@ -942,12 +1213,13 @@ import JSZip from "jszip";
       if (!selectedEvents.length) throw new Error("Nu există note pentru vocile selectate.");
       if (selectedEvents.length > 50000) throw new Error("Partitura are prea multe note pentru export video în browser.");
 
-      const snapshot = await makeScoreImage();
-      snapshotUrl = snapshot.url;
-      const image = snapshot.image;
-      const svgRect = snapshot.svg.getBoundingClientRect();
-      if (svgRect.width < 100 || svgRect.height < 50 || !image.naturalWidth || !image.naturalHeight) {
-        throw new Error("Dimensiunea partiturii nu permite exportul video.");
+      status.textContent = "Identific sistemele și portativele pentru afișare…";
+      const shots = await makeSystemShots();
+      if (!shots.length) throw new Error("Partitura nu conține sisteme care pot fi filmate.");
+      if (shots.length > 1) {
+        status.textContent = "Am găsit " + shots.length + " sisteme. Pregătesc urmărirea rând cu rând…";
+      } else {
+        status.textContent = "Am găsit un sistem. Pregătesc înregistrarea…";
       }
 
       const canvas = document.createElement("canvas");
@@ -955,43 +1227,13 @@ import JSZip from "jszip";
       canvas.height = 1080;
       const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) throw new Error("Nu am putut crea suprafața video.");
-      const sourceScaleY = image.naturalHeight / svgRect.height;
-      const sourceScaleX = image.naturalWidth / svgRect.width;
-      const cropHeightCss = svgRect.width * 9 / 16;
-      const maxCropTop = Math.max(0, svgRect.height - cropHeightCss);
-      const cursorElement = state.osmd.cursor?.cursorElement;
 
-      const drawFrame = (elapsed) => {
-        ctx.fillStyle = "#f4f0e7";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        let cursorX = svgRect.width * Math.min(1, elapsed / Math.max(0.01, total));
-        let cursorY = Math.min(svgRect.height, elapsed / Math.max(0.01, total) * svgRect.height);
-        if (cursorElement?.getBoundingClientRect) {
-          const cursorRect = cursorElement.getBoundingClientRect();
-          if (cursorRect.width > 0 && cursorRect.height > 0) {
-            cursorX = cursorRect.left + cursorRect.width / 2 - svgRect.left;
-            cursorY = cursorRect.top + cursorRect.height / 2 - svgRect.top;
-          }
-        }
-        const cropTopCss = Math.max(0, Math.min(maxCropTop, cursorY - cropHeightCss * 0.42));
-        const sourceY = cropTopCss * sourceScaleY;
-        const sourceHeight = Math.min(image.naturalHeight - sourceY, cropHeightCss * sourceScaleY);
-        if (sourceHeight > 0) {
-          ctx.drawImage(image, 0, sourceY, image.naturalWidth, sourceHeight,
-            0, 0, canvas.width, Math.min(canvas.height, canvas.height * sourceHeight / (cropHeightCss * sourceScaleY)));
-        }
-        const x = Math.max(8, Math.min(canvas.width - 8, cursorX * sourceScaleX / image.naturalWidth * canvas.width));
-        ctx.save();
-        ctx.strokeStyle = "#ef5b70";
-        ctx.lineWidth = 5;
-        ctx.shadowColor = "rgba(120,20,40,.22)";
-        ctx.shadowBlur = 6;
-        ctx.beginPath();
-        ctx.moveTo(x, 32);
-        ctx.lineTo(x, canvas.height - 32);
-        ctx.stroke();
-        ctx.restore();
-      };
+      // Auto-scroll is useful in the live preview, but would move the SVG viewport
+      // underneath the video crop. Freeze it while recording; the video follows
+      // OSMD's current system directly from its graphical measure model.
+      previousFollowCursor = state.osmd.FollowCursor;
+      state.osmd.FollowCursor = false;
+      followCursorChanged = true;
 
       canvasStream = canvas.captureStream(30);
       audioDestination = context.createMediaStreamDestination();
@@ -1007,18 +1249,13 @@ import JSZip from "jszip";
         "video/webm;codecs=vp8,opus",
         "video/webm"
       ];
-      const mimeChecks = typeof MediaRecorder.isTypeSupported === "function";
-      const availableMimes = mimeChecks
+      const availableMimes = typeof MediaRecorder.isTypeSupported === "function"
         ? mimeCandidates.filter((mime) => MediaRecorder.isTypeSupported(mime))
         : ["video/mp4", "video/webm"];
-      const attempts = [...availableMimes, null];
       let recorderError = null;
-      for (const mime of attempts) {
+      for (const mime of [...availableMimes, null]) {
         try {
-          const options = {
-            videoBitsPerSecond: 6_000_000,
-            audioBitsPerSecond: 192_000
-          };
+          const options = { videoBitsPerSecond: 6_000_000, audioBitsPerSecond: 192_000 };
           if (mime) options.mimeType = mime;
           recorder = new MediaRecorder(canvasStream, options);
           break;
@@ -1035,10 +1272,12 @@ import JSZip from "jszip";
       const chunks = [];
       const stopped = new Promise((resolve, reject) => {
         recorder.ondataavailable = (event) => {
-          if (event.data && event.data.size) chunks.push(event.data);
+          if (event.data?.size) chunks.push(event.data);
         };
         recorder.onerror = (event) => reject(event.error || new Error("Înregistrarea video a eșuat."));
-        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || availableMimes[0] || "video/webm" }));
+        recorder.onstop = () => resolve(new Blob(chunks, {
+          type: recorder.mimeType || availableMimes[0] || "video/webm"
+        }));
       });
 
       stopPlayback();
@@ -1046,7 +1285,49 @@ import JSZip from "jszip";
       state.osmd.cursor?.reset?.();
       state.osmd.cursor?.show?.();
       state.osmd.cursor?.update?.();
+
+      let lastShot = null;
+      let lastCursorX = 0;
+      let previousShot = null;
+      let previousCursorX = 0;
+      let transitionStartedAt = -1;
+      const systemTransitionSeconds = 0.32;
+      const recordSystem = (shot) => {
+        if (state.videoSystemTrace[state.videoSystemTrace.length - 1] !== shot.id) {
+          state.videoSystemTrace.push(shot.id);
+        }
+      };
+
+      const drawFrame = (elapsed) => {
+        const shot = currentSystemShot(shots);
+        const cursorX = cursorXWithinShot(shot);
+        if (lastShot && shot.id !== lastShot.id) {
+          previousShot = lastShot;
+          previousCursorX = lastCursorX;
+          transitionStartedAt = elapsed;
+        }
+        recordSystem(shot);
+
+        ctx.fillStyle = "#F5F1E8";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (previousShot && transitionStartedAt >= 0 && elapsed - transitionStartedAt < systemTransitionSeconds) {
+          const blend = Math.max(0, Math.min(1, (elapsed - transitionStartedAt) / systemTransitionSeconds));
+          drawChoirSystem(ctx, previousShot, previousCursorX, 1 - blend, state.score.title, shots.length, voices);
+          drawChoirSystem(ctx, shot, cursorX, blend, state.score.title, shots.length, voices);
+        } else {
+          previousShot = null;
+          transitionStartedAt = -1;
+          drawChoirSystem(ctx, shot, cursorX, 1, state.score.title, shots.length, voices);
+        }
+        lastShot = shot;
+        lastCursorX = cursorX;
+      };
+
+      // Set the playback position at the start of the score before the first frame.
+      state.osmd.cursor?.reset?.();
+      state.osmd.cursor?.update?.();
       drawFrame(0);
+
       recorder.start(1000);
       const origin = context.currentTime + 0.18;
       state.playbackStart = origin;
@@ -1057,19 +1338,18 @@ import JSZip from "jszip";
         scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
       }
 
-      status.textContent = "Înregistrez " + selectedEvents.length + " note · audio " + context.state + " · " + recorder.mimeType + ". Lasă pagina deschisă și vizibilă.";
+      status.textContent = "Înregistrez partitura pentru cor · " + shots.length + " sisteme · " + recorder.mimeType + ".";
       await new Promise((resolve) => {
         const frame = () => {
-          if (stopAnimation) return resolve();
           const elapsed = Math.max(0, context.currentTime - origin);
           const musicSeconds = Math.max(0, elapsed - offsetSeconds);
           const q = quartersAtSeconds(musicSeconds, tempos);
           syncCursor(q);
           drawFrame(elapsed);
           progress.value = Math.min(100, 100 * elapsed / Math.max(0.1, total));
-          status.textContent = "Înregistrez video… " + formatTime(elapsed) + " / " + formatTime(total);
+          status.textContent = "Sistem " + (shots.findIndex((shot) => shot.id === lastShot?.id) + 1)
+            + " / " + shots.length + " · " + formatTime(elapsed) + " / " + formatTime(total);
           if (elapsed >= total + 0.35) {
-            stopAnimation = true;
             if (recorder.state === "recording") recorder.stop();
             return resolve();
           }
@@ -1080,9 +1360,14 @@ import JSZip from "jszip";
 
       const blob = await stopped;
       if (!blob.size) throw new Error("Browserul a terminat înregistrarea, dar fișierul video este gol.");
+      if (shots.length > 1 && state.videoSystemTrace.length < 2) {
+        throw new Error("Cursorul nu a trecut prin mai multe sisteme în timpul exportului. Am oprit exportul ca să nu primești un videoclip incorect.");
+      }
       downloadVideoBlob(blob, state.score.title);
       progress.value = 100;
-      status.textContent = "Export gata · " + (blob.type.includes("mp4") ? "MP4" : "WebM") + " · " + (blob.size / (1024 * 1024)).toFixed(1) + " MB.";
+      status.textContent = "Export gata · " + shots.length + " sisteme urmărite · "
+        + (blob.type.includes("mp4") ? "MP4" : "WebM") + " · "
+        + (blob.size / (1024 * 1024)).toFixed(1) + " MB.";
     } catch (error) {
       if (recorder?.state === "recording") {
         try { recorder.stop(); } catch (_) {}
@@ -1096,13 +1381,13 @@ import JSZip from "jszip";
       try { state.audioBus?.compressor?.disconnect(audioDestination); } catch (_) {}
       state.videoRecorder = null;
       state.videoRecording = false;
+      if (followCursorChanged) state.osmd.FollowCursor = previousFollowCursor;
       for (const node of state.activeNodes) {
         try { node.disconnect(); } catch (_) {}
       }
       state.activeNodes = [];
       if (canvasStream) canvasStream.getTracks().forEach((track) => track.stop());
       if (audioDestination) audioDestination.stream.getTracks().forEach((track) => track.stop());
-      if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
       button.disabled = !state.score;
       $("preview-button").disabled = !state.score;
       $("new-score").disabled = false;
@@ -1110,7 +1395,6 @@ import JSZip from "jszip";
       button.textContent = "▶ Exportă video";
     }
   }
-
   async function loadDemo() {
     try {
       const response = await fetch("./demo-satb.musicxml");
@@ -1140,6 +1424,8 @@ import JSZip from "jszip";
     $("export-video").disabled = true;
     $("video-progress").value = 0;
     $("video-download").hidden = true;
+    $("video-preview").hidden = true;
+    $("video-preview").removeAttribute("src");
     $("video-status").textContent = "Importă o partitură pentru a exporta video.";
     document.querySelectorAll("[data-midi-voice]").forEach((button) => { button.disabled = true; });
     $("note-count").textContent = "—";
@@ -1224,7 +1510,9 @@ import JSZip from "jszip";
       activeAudioNodes: state.activeNodes.length,
       videoRecording: state.videoRecording,
       videoMime: state.videoRecorder?.mimeType ?? "",
-      videoUrlReady: Boolean(state.videoUrl)
+      videoUrlReady: Boolean(state.videoUrl),
+      videoSystemTrace: [...state.videoSystemTrace],
+      systemCount: (osmdGraphicSheet()?.MusicPages || []).reduce((count, page) => count + (page.MusicSystems || []).length, 0)
     })
   };
 
