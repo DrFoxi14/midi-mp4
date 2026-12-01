@@ -48,7 +48,8 @@ def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeyp
         }
 
     monkeypatch.setattr(main_module, "render_score_video", fake_render)
-    response = TestClient(main_module.app).post(
+    client = TestClient(main_module.app)
+    response = client.post(
         f"/api/scores/{score_id}/voice-video-pack",
         json={
             "reference_bpm": 100,
@@ -58,6 +59,13 @@ def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeyp
         },
     )
 
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    status = client.get(f"/api/voice-video-jobs/{job_id}")
+    assert status.status_code == 200
+    assert status.json()["status"] == "completed"
+    assert status.json()["progress"] == 1.0
+    response = client.get(status.json()["download_url"])
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/zip")
     assert len(calls) == 4
@@ -107,11 +115,17 @@ def test_voice_video_pack_marks_imported_singing_wav_per_voice(tmp_path, monkeyp
         return {"bytes": 10, "duration_seconds": 2.5, "renderer": "test-double"}
 
     monkeypatch.setattr(main_module, "render_score_video", fake_render)
-    response = TestClient(main_module.app).post(
+    client = TestClient(main_module.app)
+    response = client.post(
         f"/api/scores/{score_id}/voice-video-pack",
         json={"accept_reflowed_engraving": True},
     )
 
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    status = client.get(f"/api/voice-video-jobs/{job_id}")
+    assert status.json()["status"] == "completed"
+    response = client.get(status.json()["download_url"])
     assert response.status_code == 200
     archive_path = tmp_path / "voice-videos-with-stem.zip"
     archive_path.write_bytes(response.content)
