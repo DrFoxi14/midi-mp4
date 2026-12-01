@@ -97,6 +97,14 @@
         <label class="voice-chip tenor"><input type="checkbox" value="Tenor" checked> Tenor</label>
         <label class="voice-chip bass"><input type="checkbox" value="Bass" checked> Bass</label>
       </div>
+      <div class="voice-presets" aria-label="Selectare rapidă a vocilor">
+        <span>Repetiție:</span>
+        <button type="button" class="voice-preset preset-active" data-voice-preset="all">Cor complet</button>
+        <button type="button" class="voice-preset" data-voice-preset="Soprano">Numai Soprano</button>
+        <button type="button" class="voice-preset" data-voice-preset="Alto">Numai Alto</button>
+        <button type="button" class="voice-preset" data-voice-preset="Tenor">Numai Tenor</button>
+        <button type="button" class="voice-preset" data-voice-preset="Bass">Numai Bas</button>
+      </div>
       <p id="piano-status" class="piano-status" aria-live="polite">Audio synth generat local cu Web Audio API.</p>
     </section>
 
