@@ -333,6 +333,65 @@ import JSZip from "jszip";
     return seconds;
   }
 
+  function quartersAtSeconds(seconds, tempos) {
+    let remaining = Math.max(0, seconds);
+    const ordered = [...(tempos || [])].sort((a, b) => a.start_q - b.start_q);
+    if (!ordered.length) ordered.push({ start_q: 0, bpm: 100 });
+    if (ordered[0].start_q > 0) ordered.unshift({ start_q: 0, bpm: ordered[0].bpm });
+    for (let index = 0; index < ordered.length; index++) {
+      const current = ordered[index];
+      const next = ordered[index + 1];
+      const span = next ? Math.max(0, next.start_q - current.start_q) : Infinity;
+      const segmentSeconds = span * 60 / current.bpm;
+      if (remaining <= segmentSeconds) return current.start_q + remaining * current.bpm / 60;
+      remaining -= segmentSeconds;
+    }
+    return 0;
+  }
+
+  function cursorQuarter(cursor) {
+    const iterator = cursor && (cursor.iterator || cursor.Iterator);
+    const stamp = iterator && (
+      iterator.currentTimeStamp || iterator.CurrentSourceTimestamp ||
+      iterator.currentSourceTimestamp || iterator.CurrentTimeStamp
+    );
+    if (!stamp) return 0;
+    if (Number.isFinite(stamp.RealValue)) return stamp.RealValue * 4;
+    if (Number.isFinite(stamp.realValue)) return stamp.realValue * 4;
+    if (Number.isFinite(stamp.numerator) && Number.isFinite(stamp.denominator)) {
+      return (stamp.numerator / stamp.denominator) * 4;
+    }
+    return 0;
+  }
+
+  function syncCursor(positionQ) {
+    const cursor = state.osmd && state.osmd.cursor;
+    if (!cursor || typeof cursor.next !== "function") return;
+    try {
+      if (positionQ < state.lastCursorQ - 0.15) cursor.reset();
+      let current = cursorQuarter(cursor);
+      let steps = 0;
+      const tolerance = 0.035;
+      while (current < positionQ - tolerance && steps++ < 2500) {
+        const before = current;
+        cursor.next();
+        const next = cursorQuarter(cursor);
+        if (next > positionQ + tolerance) {
+          cursor.previous?.();
+          current = cursorQuarter(cursor);
+          break;
+        }
+        current = next;
+        if (current <= before && steps > 128) break;
+      }
+      cursor.update?.();
+      state.lastCursorQ = positionQ;
+      $("cursor-label").textContent = "Cursor: " + positionQ.toFixed(1) + " bătăi";
+    } catch (error) {
+      console.warn("Cursor sync failed", error);
+    }
+  }
+
   function collapseTies(events) {
     const ordered = events.filter((event) => !event.is_rest && event.pitch !== null)
       .sort((a, b) => a.voice.localeCompare(b.voice) || a.pitch - b.pitch || a.start_q - b.start_q);
@@ -557,6 +616,8 @@ import JSZip from "jszip";
       $("score-meta").textContent = file.name + " · " + score.note_count + " note detectate · " + score.voice_order.length + " părți";
       $("preview-button").disabled = false;
       $("download-midi").disabled = false;
+      $("export-video").disabled = false;
+      $("video-status").textContent = "Gata pentru export. Formatul MP4/WebM se alege automat după capabilitățile browserului.";
       showAnalysis(score);
       $("upload-status").textContent = "Import reușit: " + file.name + " · procesat local";
       $("cursor-label").textContent = "Cursor: pregătit";
@@ -655,6 +716,7 @@ import JSZip from "jszip";
       gain.gain.exponentialRampToValueAtTime(0.0001, finish);
       oscillator.connect(gain);
       gain.connect(context.destination);
+      if (state.captureDestination) gain.connect(state.captureDestination);
       oscillator.start(onset);
       oscillator.stop(finish + 0.01);
       state.activeNodes.push(oscillator, gain);
@@ -692,24 +754,37 @@ import JSZip from "jszip";
       return;
     }
     for (const event of selectedEvents) {
-      const rawStart = secondsAtQuarter(event.start_q, tempos) + offsetSeconds;
-      const rawEnd = secondsAtQuarter(event.start_q + event.duration_q, tempos) + offsetSeconds;
-      if (rawEnd <= 0) continue;
-      const start = origin + Math.max(0, rawStart);
-      const end = origin + Math.max(0.04, rawEnd);
-      scheduleTone(context, event.pitch, start, end, 0.82);
+      const start = origin + secondsAtQuarter(event.start_q, tempos);
+      const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
+      scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
     }
+
     state.playbackStart = origin;
     state.playbackDuration = total;
+    state.lastCursorQ = 0;
+    try {
+      state.osmd?.cursor?.reset?.();
+      state.osmd?.cursor?.show?.();
+      state.osmd?.cursor?.update?.();
+    } catch (_) {}
     $("pause-button").disabled = false;
     $("cursor-label").textContent = "Cursor: redare";
     const update = () => {
       const elapsed = Math.max(0, context.currentTime - state.playbackStart);
+      const musicSeconds = Math.max(0, elapsed - offsetSeconds);
+      const q = quartersAtSeconds(musicSeconds, tempos);
+      syncCursor(q);
       const progress = total ? Math.min(100, 100 * elapsed / total) : 100;
       $("playback-progress").value = progress;
       $("playback-time").textContent = formatTime(elapsed) + " / " + formatTime(total);
-      if (elapsed >= total + 0.1) {
-        stopPlayback();
+      if (elapsed >= total + 0.12) {
+        state.animationFrame = 0;
+        for (const node of state.activeNodes) {
+          try { node.disconnect(); } catch (_) {}
+        }
+        state.activeNodes = [];
+        $("pause-button").disabled = true;
+        $("playback-progress").value = 100;
         $("cursor-label").textContent = "Cursor: final";
         $("piano-status").textContent = "Preview încheiat.";
         return;
@@ -718,6 +793,235 @@ import JSZip from "jszip";
     };
     state.animationFrame = requestAnimationFrame(update);
     $("piano-status").textContent = "Preview sintetizat local · " + voices.join(", ");
+  }
+
+
+  async function makeScoreImage() {
+    const svg = $("score-render").querySelector("svg");
+    if (!svg) throw new Error("Partitura nu este randată; importă din nou fișierul.");
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    if (!clone.getAttribute("width")) clone.setAttribute("width", String(svg.getBoundingClientRect().width));
+    if (!clone.getAttribute("height")) clone.setAttribute("height", String(svg.getBoundingClientRect().height));
+    const source = new XMLSerializer().serializeToString(clone);
+    const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
+    const image = new Image();
+    try {
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error("Nu am putut pregăti imaginea partiturii pentru video."));
+        image.src = url;
+      });
+      return { image, url, svg };
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+  }
+
+  function downloadVideoBlob(blob, title) {
+    const mime = blob.type || state.videoRecorder?.mimeType || "video/webm";
+    const extension = mime.includes("mp4") ? "mp4" : "webm";
+    const safeTitle = (title || "midi-mp4").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "").slice(0, 60) || "midi-mp4";
+    const url = URL.createObjectURL(blob);
+    const link = $("video-download");
+    if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+    state.videoUrl = url;
+    link.href = url;
+    link.download = safeTitle + "-SATB." + extension;
+    link.hidden = false;
+    link.textContent = "↓ Descarcă video (" + extension.toUpperCase() + ")";
+  }
+
+  async function exportScoreVideo() {
+    if (!state.score || !state.osmd) return;
+    if (state.videoRecording) return;
+    clearError();
+    const voices = selectedVoices();
+    if (!voices.length) {
+      showError("Selectează cel puțin o voce înainte de exportul video.");
+      return;
+    }
+    if (typeof MediaRecorder === "undefined" || !HTMLCanvasElement.prototype.captureStream) {
+      showError("Acest browser nu oferă MediaRecorder/canvas.captureStream pentru export video.");
+      return;
+    }
+
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      showError("Acest browser nu oferă Web Audio API pentru pista audio a videoclipului.");
+      return;
+    }
+
+    const button = $("export-video");
+    const status = $("video-status");
+    const progress = $("video-progress");
+    button.disabled = true;
+    button.textContent = "Se înregistrează…";
+    $("video-download").hidden = true;
+    progress.value = 0;
+    state.videoRecording = true;
+    let snapshotUrl = null;
+    let canvasStream = null;
+    let recorder = null;
+    let audioDestination = null;
+    let stopAnimation = false;
+
+    try {
+      state.audioContext = state.audioContext || new AudioContextClass();
+      await state.audioContext.resume();
+      const context = state.audioContext;
+      const tempos = scaleTempos(state.score.tempos, Number($("tempo").value));
+      const total = secondsAtQuarter(state.score.total_quarters, tempos);
+      const offsetSeconds = Number($("offset").value) / 1000;
+      if (total > 900) throw new Error("Exportul video din browser este limitat la 15 minute.");
+      const selectedEvents = collapseTies(state.score.notes).filter((event) => voices.includes(event.voice));
+      if (!selectedEvents.length) throw new Error("Nu există note pentru vocile selectate.");
+      if (selectedEvents.length > 50000) throw new Error("Partitura are prea multe note pentru export video în browser.");
+
+      const snapshot = await makeScoreImage();
+      snapshotUrl = snapshot.url;
+      const image = snapshot.image;
+      const svgRect = snapshot.svg.getBoundingClientRect();
+      if (svgRect.width < 100 || svgRect.height < 50 || !image.naturalWidth || !image.naturalHeight) {
+        throw new Error("Dimensiunea partiturii nu permite exportul video.");
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = 1920;
+      canvas.height = 1080;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) throw new Error("Nu am putut crea suprafața video.");
+      const sourceScaleY = image.naturalHeight / svgRect.height;
+      const sourceScaleX = image.naturalWidth / svgRect.width;
+      const cropHeightCss = svgRect.width * 9 / 16;
+      const maxCropTop = Math.max(0, svgRect.height - cropHeightCss);
+      const cursorElement = state.osmd.cursor?.cursorElement;
+
+      const drawFrame = (elapsed) => {
+        ctx.fillStyle = "#f4f0e7";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        let cursorX = svgRect.width * Math.min(1, elapsed / Math.max(0.01, total));
+        let cursorY = Math.min(svgRect.height, elapsed / Math.max(0.01, total) * svgRect.height);
+        if (cursorElement?.getBoundingClientRect) {
+          const cursorRect = cursorElement.getBoundingClientRect();
+          if (cursorRect.width > 0 && cursorRect.height > 0) {
+            cursorX = cursorRect.left + cursorRect.width / 2 - svgRect.left;
+            cursorY = cursorRect.top + cursorRect.height / 2 - svgRect.top;
+          }
+        }
+        const cropTopCss = Math.max(0, Math.min(maxCropTop, cursorY - cropHeightCss * 0.42));
+        const sourceY = cropTopCss * sourceScaleY;
+        const sourceHeight = Math.min(image.naturalHeight - sourceY, cropHeightCss * sourceScaleY);
+        if (sourceHeight > 0) {
+          ctx.drawImage(image, 0, sourceY, image.naturalWidth, sourceHeight,
+            0, 0, canvas.width, Math.min(canvas.height, canvas.height * sourceHeight / (cropHeightCss * sourceScaleY)));
+        }
+        const x = Math.max(8, Math.min(canvas.width - 8, cursorX * sourceScaleX / image.naturalWidth * canvas.width));
+        ctx.save();
+        ctx.strokeStyle = "#ef5b70";
+        ctx.lineWidth = 5;
+        ctx.shadowColor = "rgba(120,20,40,.22)";
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        ctx.moveTo(x, 32);
+        ctx.lineTo(x, canvas.height - 32);
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      canvasStream = canvas.captureStream(30);
+      audioDestination = context.createMediaStreamDestination();
+      state.captureDestination = audioDestination;
+      for (const track of audioDestination.stream.getAudioTracks()) canvasStream.addTrack(track);
+
+      const mimeCandidates = [
+        "video/mp4",
+        "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
+        "video/webm"
+      ];
+      const supportedMime = mimeCandidates.find((mime) => MediaRecorder.isTypeSupported?.(mime));
+      if (!supportedMime) throw new Error("Browserul nu declară suport pentru MP4 sau WebM prin MediaRecorder.");
+      recorder = new MediaRecorder(canvasStream, {
+        mimeType: supportedMime,
+        videoBitsPerSecond: 8_000_000,
+        audioBitsPerSecond: 192_000
+      });
+      state.videoRecorder = recorder;
+      const chunks = [];
+      const stopped = new Promise((resolve, reject) => {
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size) chunks.push(event.data);
+        };
+        recorder.onerror = (event) => reject(event.error || new Error("Înregistrarea video a eșuat."));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || supportedMime }));
+      });
+
+      stopPlayback();
+      state.lastCursorQ = 0;
+      state.osmd.cursor?.reset?.();
+      state.osmd.cursor?.show?.();
+      state.osmd.cursor?.update?.();
+      drawFrame(0);
+      recorder.start(250);
+      const origin = context.currentTime + 0.18;
+      state.playbackStart = origin;
+      state.playbackDuration = total;
+      for (const event of selectedEvents) {
+        const start = origin + secondsAtQuarter(event.start_q, tempos);
+        const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
+        scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
+      }
+
+      status.textContent = "Înregistrez partitura și audio-ul în timp real. Lasă pagina deschisă și vizibilă.";
+      await new Promise((resolve) => {
+        const frame = () => {
+          if (stopAnimation) return resolve();
+          const elapsed = Math.max(0, context.currentTime - origin);
+          const musicSeconds = Math.max(0, elapsed - offsetSeconds);
+          const q = quartersAtSeconds(musicSeconds, tempos);
+          syncCursor(q);
+          drawFrame(elapsed);
+          progress.value = Math.min(100, 100 * elapsed / Math.max(0.1, total));
+          status.textContent = "Înregistrez video… " + formatTime(elapsed) + " / " + formatTime(total);
+          if (elapsed >= total + 0.35) {
+            stopAnimation = true;
+            if (recorder.state === "recording") recorder.stop();
+            return resolve();
+          }
+          state.animationFrame = requestAnimationFrame(frame);
+        };
+        state.animationFrame = requestAnimationFrame(frame);
+      });
+
+      const blob = await stopped;
+      if (!blob.size) throw new Error("Browserul a terminat înregistrarea, dar fișierul video este gol.");
+      downloadVideoBlob(blob, state.score.title);
+      progress.value = 100;
+      status.textContent = "Export gata · " + (blob.type.includes("mp4") ? "MP4" : "WebM") + " · " + (blob.size / (1024 * 1024)).toFixed(1) + " MB.";
+    } catch (error) {
+      if (recorder?.state === "recording") {
+        try { recorder.stop(); } catch (_) {}
+      }
+      status.textContent = error.message || String(error);
+      showError(error.message || String(error));
+    } finally {
+      cancelAnimationFrame(state.animationFrame);
+      state.animationFrame = 0;
+      state.captureDestination = null;
+      state.videoRecorder = null;
+      state.videoRecording = false;
+      for (const node of state.activeNodes) {
+        try { node.disconnect(); } catch (_) {}
+      }
+      state.activeNodes = [];
+      if (canvasStream) canvasStream.getTracks().forEach((track) => track.stop());
+      if (audioDestination) audioDestination.stream.getTracks().forEach((track) => track.stop());
+      if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
+      button.disabled = false;
+      button.textContent = "▶ Exportă video";
+    }
   }
 
   async function loadDemo() {
@@ -736,6 +1040,8 @@ import JSZip from "jszip";
     stopPlayback();
     state.score = null;
     state.osmd?.clear?.();
+    if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+    state.videoUrl = null;
     state.osmd = null;
     state.sourceXml = "";
     $("score-panel").hidden = true;
@@ -743,6 +1049,10 @@ import JSZip from "jszip";
     $("error-banner").hidden = true;
     $("preview-button").disabled = true;
     $("download-midi").disabled = true;
+    $("export-video").disabled = true;
+    $("video-progress").value = 0;
+    $("video-download").hidden = true;
+    $("video-status").textContent = "Importă o partitură pentru a exporta video.";
     document.querySelectorAll("[data-midi-voice]").forEach((button) => { button.disabled = true; });
     $("note-count").textContent = "—";
     $("duration").textContent = "—";
@@ -777,6 +1087,7 @@ import JSZip from "jszip";
     }
   });
   $("preview-button").addEventListener("click", playPreview);
+  $("export-video").addEventListener("click", exportScoreVideo);
   $("pause-button").addEventListener("click", stopPlayback);
   $("download-midi").addEventListener("click", () => downloadMidi("all"));
   document.querySelectorAll("[data-midi-voice]").forEach((button) => {
