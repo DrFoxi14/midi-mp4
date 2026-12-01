@@ -56,7 +56,7 @@ The web interface now guides the user through four stages:
 1. **Import the score** (MusicXML, MXL or MSCZ; PDF/image only when OMR-SATB is configured).
 2. **Check and mix**: inspect the score, set tempo, listen to the preview and adjust each part's fader. The fader value is a linear user level: 0% mutes a part, 50% halves its level, and 100% is the normal level.
 3. **Optional real vocal stems**: import rendered WAV stems from OpenUtau/DiffSinger. Parts without an imported stem use the local synthesized fallback.
-4. **Preview and export video**: choose a lead voice and either *selected voice only* or *lead + accompaniment*. When a single voice is selected, changing the voice no longer resets the accompaniment mode. Use **Listen to the video mix** before rendering: it generates the same local audio route and fader settings as the video export, so the mix can be checked before spending time on a render.
+4. **Preview and export video**: choose a lead voice and either *selected voice only* or *lead + accompaniment*. When a single voice is selected, changing the voice no longer resets the accompaniment mode. Use **Listen to the video mix** before rendering: it generates the same local audio route and fader settings as the video export, so the mix can be checked before spending time on a render. The **Generate all videos per voice** action creates one ZIP with one isolated-part MP4/MOV for each detected voice. Each video uses an imported singing WAV when available; the ZIP manifest clearly identifies when a part had to fall back to the instrumental synth.
 
 In lead + accompaniment mode, the selected lead is kept in front and the remaining parts are quieter, but not intentionally muted. The exact balance still depends on the source vocal stems, synthesis timbre and fader settings; always audition the preview before the final export.
 
@@ -109,7 +109,7 @@ The app accepts local `.sf2` and `.sf3` files through the "Alege SoundFont local
 python -m pytest
 ```
 
-The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note merging, SATB mapping, per-voice mixer levels and validation, a minimal four-part MusicXML fixture, video timeline helpers, and API-level consent/voice validation. When the full local video toolchain is available, it also renders the tiny SATB fixture to an actual MP4 and verifies the output. This is a build smoke test, not proof of correctness for a broad library of real choral scores.
+The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note merging, SATB mapping, per-voice mixer levels and validation, a minimal four-part MusicXML fixture, video timeline helpers, and API-level consent/voice validation. It also verifies one isolated video per detected voice, the audio-source manifest, and the explicit engraving-consent gate. When the full local video toolchain is available, it also renders the tiny SATB fixture to an actual MP4 and verifies the output. This is a build smoke test, not proof of correctness for a broad library of real choral scores.
 
 ## Implemented
 
@@ -131,6 +131,7 @@ The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note 
 - Render MusicXML locally with OpenSheetMusicDisplay in the browser.
 - Render MP4/MOV using Verovio SVG engraving, note-event highlights, a moving vertical cursor, the adjacent-system viewport, a synthesized WAV track, and local FFmpeg H.264/AAC encoding.
 - Select a full-score video or an individual voice, resolution (1080p/4K), container (MP4/MOV), and isolated/accompaniment preview mode.
+- Generate a single ZIP containing one isolated MP4/MOV for every detected voice. The manifest distinguishes imported singing WAVs from the instrumental synth fallback.
 - Run video renders as local background jobs with progress and a download endpoint. The renderer lays out measures on a continuous horizontal strip and streams RGB frames directly to FFmpeg instead of writing a separate PNG file for every output frame.
 
 ## Known limitations
