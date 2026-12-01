@@ -61,3 +61,14 @@
 .mixer-help{margin:11px 1px 0;font-size:10px;line-height:1.45;color:#8f98a6}
 @media(max-width:850px){.mixer-channels{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.mixer-channels{grid-template-columns:1fr 1fr;gap:7px}.mixer-channel{padding:8px}.mixer-heading strong{font-size:11px}.mixer-help{font-size:9px}}
+
+
+/* SATB stereo panning and per-score local mix status */
+.mixer-channel{display:flex;flex-direction:column;gap:8px;min-width:0}
+.mixer-value-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:750}
+.mixer-value-row label{cursor:pointer}
+.mixer-value-row output{font-size:10px;color:#e3e7ed;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mixer-channel input[type="range"]{width:100%;margin:1px 0 7px;accent-color:currentColor;cursor:pointer}
+.mixer-pan-label{font-size:9px;color:#9da5b2;font-weight:650;margin-top:1px}
+.mixer-pan-label output{color:#cbd4df;font-weight:700}
+.mixer-save-status{margin:10px 1px 0;font-size:10px;line-height:1.45;color:#9bcbb0}

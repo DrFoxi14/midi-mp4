@@ -33,7 +33,10 @@ import JSZip from "jszip";
     lastMetronomeTicks: 0,
     voiceGainNodes: {},
     lastScheduledVoiceCounts: {},
-    lastAppliedVoiceLevels: {}
+    lastAppliedVoiceLevels: {},
+    lastAppliedVoicePans: {},
+    mixStorageKey: null,
+    mixStorageStatus: "Mixul se salvează local pentru fiecare partitură."
   };
 
   function canonicalVoice(name) {
@@ -652,8 +655,14 @@ import JSZip from "jszip";
       .filter((voice, index, list) => voice && availableVoices.has(voice) && list.indexOf(voice) === index);
   }
 
+  const MIX_STORAGE_PREFIX = "midi-mp4:voice-mix:v2:";
+
   function voiceVolumeInput(voice) {
     return document.querySelector('[data-voice-volume="' + voice + '"]');
+  }
+
+  function voicePanInput(voice) {
+    return document.querySelector('[data-voice-pan="' + voice + '"]');
   }
 
   function voiceLevel(voice) {
@@ -662,34 +671,164 @@ import JSZip from "jszip";
     return safe / 100;
   }
 
+  function voicePan(voice) {
+    const raw = Number(voicePanInput(voice)?.value ?? 0);
+    return Number.isFinite(raw) ? Math.max(-100, Math.min(100, raw)) : 0;
+  }
+
   function currentVoiceLevels() {
     return Object.fromEntries(SATB.map((voice) => [voice, Math.round(voiceLevel(voice) * 100)]));
   }
 
-  function updateVoiceMixer() {
+  function currentVoicePans() {
+    return Object.fromEntries(SATB.map((voice) => [voice, Math.round(voicePan(voice))]));
+  }
+
+  function panLabel(value) {
+    const pan = Math.round(Number(value) || 0);
+    if (!pan) return "Centru";
+    return (pan < 0 ? "Stânga " : "Dreapta ") + Math.abs(pan);
+  }
+
+  function setChannelPan(channel, value, now) {
+    const pan = Math.max(-1, Math.min(1, Number(value) / 100));
+    if (channel.panner?.pan) {
+      channel.panner.pan.cancelScheduledValues(now);
+      channel.panner.pan.setTargetAtTime(pan, now, 0.025);
+    } else if (channel.panner?.setPosition) {
+      const angle = pan * Math.PI / 2;
+      channel.panner.setPosition(Math.sin(angle), 0, -Math.cos(angle));
+    }
+  }
+
+  function persistVoiceMix() {
+    if (!state.mixStorageKey) return false;
+    const settings = {
+      version: 2,
+      voices: Object.fromEntries(SATB.map((voice) => [voice, {
+        volume: Math.round(voiceLevel(voice) * 100),
+        pan: Math.round(voicePan(voice))
+      }]))
+    };
+    try {
+      localStorage.setItem(MIX_STORAGE_PREFIX + state.mixStorageKey, JSON.stringify(settings));
+      state.mixStorageStatus = "Mix salvat automat pe acest dispozitiv.";
+      const status = $("mixer-save-status");
+      if (status) status.textContent = state.mixStorageStatus;
+      return true;
+    } catch (error) {
+      state.mixStorageStatus = "Stocarea locală nu este disponibilă; mixul nu poate fi memorat.";
+      const status = $("mixer-save-status");
+      if (status) status.textContent = state.mixStorageStatus;
+      return false;
+    }
+  }
+
+  function updateVoiceMixer(options = {}) {
     for (const voice of SATB) {
-      const input = voiceVolumeInput(voice);
-      if (!input) continue;
+      const volumeInput = voiceVolumeInput(voice);
+      const panInput = voicePanInput(voice);
+      if (!volumeInput || !panInput) continue;
       const percent = Math.round(voiceLevel(voice) * 100);
-      const output = input.closest(".mixer-channel")?.querySelector("output");
-      if (output) output.textContent = percent + "%";
+      const pan = Math.round(voicePan(voice));
+      const volumeOutput = document.querySelector('[data-voice-volume-output="' + voice + '"]');
+      const panOutput = document.querySelector('[data-voice-pan-output="' + voice + '"]');
+      if (volumeOutput) volumeOutput.textContent = percent + "%";
+      if (panOutput) panOutput.textContent = panLabel(pan);
       state.lastAppliedVoiceLevels[voice] = percent;
+      state.lastAppliedVoicePans[voice] = pan;
+
       const channel = state.voiceGainNodes[voice];
       if (channel?.context === state.audioContext && state.audioContext?.state !== "closed") {
         const now = state.audioContext.currentTime;
         channel.node.gain.cancelScheduledValues(now);
         channel.node.gain.setTargetAtTime(percent / 100, now, 0.02);
+        setChannelPan(channel, pan, now);
       }
     }
+    if (options.persist !== false) persistVoiceMix();
+  }
+
+  function setVoiceMixValues(values = {}) {
+    for (const voice of SATB) {
+      const entry = values?.[voice] || {};
+      const volume = Number(entry.volume);
+      const pan = Number(entry.pan);
+      const volumeInput = voiceVolumeInput(voice);
+      const panInput = voicePanInput(voice);
+      if (volumeInput) volumeInput.value = String(Number.isFinite(volume) ? Math.max(0, Math.min(150, volume)) : 100);
+      if (panInput) panInput.value = String(Number.isFinite(pan) ? Math.max(-100, Math.min(100, pan)) : 0);
+    }
+    updateVoiceMixer({ persist: false });
+  }
+
+  async function scoreMixStorageKey(xmlText) {
+    const bytes = new TextEncoder().encode(xmlText);
+    if (window.crypto?.subtle?.digest) {
+      try {
+        const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+        return [...new Uint8Array(digest)].map((part) => part.toString(16).padStart(2, "0")).join("");
+      } catch (_) {}
+    }
+    // Deterministic two-lane fallback for browsers where SubtleCrypto is unavailable.
+    let first = 0x811c9dc5;
+    let second = 0x9e3779b9;
+    for (const byte of bytes) {
+      first = Math.imul(first ^ byte, 0x01000193) >>> 0;
+      second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0;
+    }
+    return first.toString(16).padStart(8, "0") + second.toString(16).padStart(8, "0");
+  }
+
+  function loadVoiceMix(key) {
+    state.mixStorageKey = key;
+    let values = {};
+    let loaded = false;
+    try {
+      const raw = localStorage.getItem(MIX_STORAGE_PREFIX + key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.version === 2 && parsed.voices && typeof parsed.voices === "object") {
+          values = parsed.voices;
+          loaded = true;
+        }
+      }
+      state.mixStorageStatus = loaded
+        ? "Mixul salvat pentru această partitură a fost restaurat."
+        : "Mix nou. Modificările se salvează automat pe acest dispozitiv.";
+    } catch (_) {
+      state.mixStorageStatus = "Stocarea locală nu este disponibilă; mixul nu poate fi memorat.";
+    }
+    setVoiceMixValues(values);
+    const status = $("mixer-save-status");
+    if (status) status.textContent = state.mixStorageStatus;
+    return loaded;
+  }
+
+  function resetVoiceMixer() {
+    setVoiceMixValues({});
+    persistVoiceMix();
   }
 
   function ensureVoiceGainNode(context, voice) {
     const cached = state.voiceGainNodes[voice];
     if (cached?.context === context) return cached.node;
     const node = context.createGain();
+    const bus = ensureAudioBus(context);
+    const panner = typeof context.createStereoPanner === "function"
+      ? context.createStereoPanner()
+      : (typeof context.createPanner === "function" ? context.createPanner() : null);
     node.gain.value = voiceLevel(voice);
-    node.connect(ensureAudioBus(context).input);
-    state.voiceGainNodes[voice] = { context, node };
+    if (panner) {
+      if ("panningModel" in panner) panner.panningModel = "equalpower";
+      node.connect(panner);
+      panner.connect(bus.input);
+    } else {
+      node.connect(bus.input);
+    }
+    const channel = { context, node, panner };
+    state.voiceGainNodes[voice] = channel;
+    setChannelPan(channel, voicePan(voice), context.currentTime);
     return node;
   }
 
@@ -856,7 +995,9 @@ import JSZip from "jszip";
       const score = parseXml(xmlText, file.name);
       if (!score.notes.some((event) => !event.is_rest && event.pitch !== null)) throw new Error("Nu am găsit note muzicale în partitură.");
       if (score.total_quarters <= 0) throw new Error("Durata partiturii nu a putut fi determinată.");
+      const mixKey = await scoreMixStorageKey(xmlText);
       state.score = score;
+      loadVoiceMix(mixKey);
       state.sourceXml = xmlText;
       state.sourceName = file.name;
       state.sourceType = file.name.toLowerCase().endsWith(".mxl") ? "application/vnd.recordare.musicxml" : "application/vnd.recordare.musicxml+xml";
@@ -875,6 +1016,8 @@ import JSZip from "jszip";
       $("runtime-status").textContent = "Partitură încărcată local";
     } catch (error) {
       state.score = null;
+      state.mixStorageKey = null;
+      setVoiceMixValues({});
       $("score-panel").hidden = true;
       showError(error.message || String(error));
       $("upload-status").textContent = "Importul nu a reușit.";
@@ -1755,6 +1898,11 @@ import JSZip from "jszip";
     if (state.videoRecording) return;
     stopPlayback();
     state.score = null;
+    state.mixStorageKey = null;
+    setVoiceMixValues({});
+    state.mixStorageStatus = "Importă o partitură pentru a salva un mix separat.";
+    const mixerStatus = $("mixer-save-status");
+    if (mixerStatus) mixerStatus.textContent = state.mixStorageStatus;
     state.osmd?.clear?.();
     if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
     state.videoUrl = null;
@@ -1872,18 +2020,16 @@ import JSZip from "jszip";
     $("offset-value").textContent = $("offset").value + " ms";
   });
 
-  document.querySelectorAll("[data-voice-volume]").forEach((input) => {
+  document.querySelectorAll("[data-voice-volume], [data-voice-pan]").forEach((input) => {
     input.addEventListener("input", updateVoiceMixer);
   });
-  $("reset-voice-mix").addEventListener("click", () => {
-    document.querySelectorAll("[data-voice-volume]").forEach((input) => { input.value = "100"; });
-    updateVoiceMixer();
-  });
-  updateVoiceMixer();
+  $("reset-voice-mix").addEventListener("click", resetVoiceMixer);
+  updateVoiceMixer({ persist: false });
 
   window.__MIDI_MP4_DIAGNOSTICS__ = {
     snapshot: () => ({
       scoreLoaded: Boolean(state.score),
+      scoreTitle: state.score?.title ?? "",
       totalQuarters: state.score?.total_quarters ?? 0,
       noteCount: state.score?.note_count ?? 0,
       measureCount: state.score?.measures?.length ?? 0,
@@ -1892,9 +2038,14 @@ import JSZip from "jszip";
       selectedVoices: selectedVoices(),
       voiceColorCounts: { ...state.lastVoiceColorCounts },
       voiceLevels: currentVoiceLevels(),
+      voicePans: currentVoicePans(),
       appliedVoiceLevels: { ...state.lastAppliedVoiceLevels },
+      appliedVoicePans: { ...state.lastAppliedVoicePans },
       scheduledVoiceCounts: { ...state.lastScheduledVoiceCounts },
       voiceGainNodeCount: Object.keys(state.voiceGainNodes).length,
+      voicePannerNodeCount: Object.values(state.voiceGainNodes).filter((channel) => Boolean(channel.panner)).length,
+      mixStorageKey: state.mixStorageKey,
+      mixStorageStatus: state.mixStorageStatus,
       metronomeEnabled: Boolean($("metronome-enabled")?.checked),
       metronomeTickCount: state.lastMetronomeTicks,
       audioContextState: state.audioContext?.state ?? "not-created",

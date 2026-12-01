@@ -1,9 +1,9 @@
 {
   "name": "midi-mp4-browser-studio",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
-  "description": "Browser-only MusicXML SATB viewer, MIDI generator, live four-part mixer and Web Audio preview.",
+  "description": "Browser-only MusicXML SATB viewer, MIDI generator, live four-part mixer with stereo pan and per-score local mix storage.",
   "scripts": {
     "build:browser": "esbuild web/browser/app.js --bundle --platform=browser --target=es2020 --format=iife --outfile=_site/assets/app.js"
   },
