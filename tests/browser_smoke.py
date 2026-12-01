@@ -72,10 +72,10 @@ try:
             failures.append("Score notes were not color-mapped for all SATB voices: " + repr(color_counts))
 
         page.locator("#metronome-enabled").check()
+        page.locator("#preview-button").click()
         metronome_ticks = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().metronomeTickCount")
         if not metronome_ticks or metronome_ticks < 16:
             failures.append("Metronome did not schedule all 16 quarter-note beats: " + repr(metronome_ticks))
-        page.locator("#preview-button").click()
         try:
             page.wait_for_function(
                 """() => {
