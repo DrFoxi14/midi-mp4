@@ -139,3 +139,13 @@ def test_voice_video_pack_requires_explicit_engraving_consent(tmp_path, monkeypa
     )
     assert response.status_code == 422
     assert "Confirmă explicit" in response.json()["detail"]
+
+
+
+def test_midi_extensions_are_accepted_by_score_preparation(tmp_path):
+    from app.core import _prepare_musicxml
+
+    for suffix in (".mid", ".midi"):
+        source = tmp_path / ("source" + suffix)
+        source.write_bytes(b"MThd" + b"\x00" * 10)
+        assert _prepare_musicxml(source, tmp_path / "work") == source
