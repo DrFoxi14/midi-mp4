@@ -1,7 +1,7 @@
 {
   "name": "midi-mp4-browser-studio",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Browser-only MusicXML SATB viewer, MIDI generator and Web Audio preview.",
   "scripts": {
