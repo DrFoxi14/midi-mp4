@@ -53,7 +53,7 @@ try:
             """() => {
               const panel = document.querySelector('#score-panel');
               const diagnostics = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
-              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 4;
+              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 16 && diagnostics.systemCount >= 2;
             }""",
             timeout=10_000,
         )
@@ -80,7 +80,7 @@ try:
                   const link = document.querySelector('#video-download');
                   return link && !link.hidden && link.href.startsWith('blob:');
                 }""",
-                timeout=20_000,
+                timeout=35_000,
             )
             video = page.evaluate(
                 """async () => {
@@ -94,6 +94,11 @@ try:
                 failures.append("Video blob is unexpectedly small: " + repr(video))
             if not (video["type"].startswith("video/mp4") or video["type"].startswith("video/webm")):
                 failures.append("Unexpected video MIME type: " + repr(video))
+            diagnostics = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+            if len(set(diagnostics.get("videoSystemTrace", []))) < 2:
+                failures.append("Video did not follow more than one score system: " + repr(diagnostics))
+            if not page.locator("#video-preview").is_visible():
+                failures.append("Generated choir video preview is not visible in the page.")
         except PlaywrightTimeoutError:
             status = page.locator("#video-status").inner_text()
             error = page.locator("#error-banner").inner_text() if page.locator("#error-banner").is_visible() else ""
@@ -114,4 +119,4 @@ if failures:
         print(" - " + failure)
     raise SystemExit(1)
 
-print("BROWSER SMOKE TEST PASSED: SATB demo loaded, Web Audio was non-silent, and video export produced a non-empty media blob.")
+print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, Web Audio was non-silent, and video export produced a non-empty blob that followed both systems.")
