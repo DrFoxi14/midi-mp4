@@ -606,35 +606,70 @@ def _run_romanian_vocal_job(job_id: str, score_id: str, options: dict[str, Any])
         voices = list(report.get("voices") or [])
         if not voices:
             raise ValueError("Proiectul USTX nu conține partide vocale randabile.")
+
+        # Keep valid user-imported or previously generated stems. Re-render only
+        # voices that are missing, stale after score edits, or at another tempo.
+        existing_inventory = list_vocal_stems(
+            record.directory / "vocal-stems",
+            list(record.score.voice_order or record.score.part_names.keys()),
+        )
+        existing_by_voice = {
+            item["voice"]: item for item in existing_inventory.get("voices", [])
+        }
+        target_bpm = float(options["reference_bpm"])
+        voices_to_render = [
+            (index, voice)
+            for index, voice in enumerate(voices)
+            if not (
+                existing_by_voice.get(voice, {}).get("usable")
+                and abs(float(existing_by_voice[voice].get("reference_bpm") or 0) - target_bpm) <= 0.01
+            )
+        ]
         singer_by_voice = {
             voice: (
                 options["female_singer_id"]
                 if voice in {"Soprano", "Alto"}
                 else options["male_singer_id"]
             )
-            for voice in voices
+            for _index, voice in voices_to_render
         }
         rendered: dict[str, bytes] = {}
-        for index, voice in enumerate(voices):
-            job["progress"] = 0.12 + 0.78 * (index / len(voices))
-            job["message"] = f"OpenUtau Core randează {voice} ({index + 1}/{len(voices)})."
-            rendered[voice] = client.render_part(project_path, index, sample_rate=44100)
-            job["progress"] = 0.12 + 0.78 * ((index + 1) / len(voices))
+        total_to_render = max(1, len(voices_to_render))
+        for order, (part_index, voice) in enumerate(voices_to_render):
+            job["progress"] = 0.12 + 0.78 * (order / total_to_render)
+            job["message"] = f"OpenUtau Core randează {voice} ({order + 1}/{len(voices_to_render)})."
+            rendered[voice] = client.render_part(project_path, part_index, sample_rate=44100)
+            job["progress"] = 0.12 + 0.78 * ((order + 1) / total_to_render)
             job["message"] = f"Vocea {voice} a fost randată; verific WAV-ul."
 
-        job["message"] = "Validez toate pistele WAV și le salvez în biblioteca locală."
-        stem_status = _commit_generated_vocal_stems(
-            record,
-            rendered,
-            options["reference_bpm"],
-            singer_by_voice,
+        if rendered:
+            job["message"] = "Validez pistele noi WAV și le salvez local fără să înlocuiesc stem-urile deja bune."
+            _commit_generated_vocal_stems(
+                record,
+                rendered,
+                options["reference_bpm"],
+                singer_by_voice,
+            )
+        stem_status = list_vocal_stems(
+            record.directory / "vocal-stems",
+            list(record.score.voice_order or record.score.part_names.keys()),
         )
+        if not stem_status.get("all_usable"):
+            raise ValueError(
+                "Randarea s-a terminat, dar unele voci încă nu au un WAV utilizabil. "
+                "Verifică partitura și mesajele motorului vocal."
+            )
         alignment = public_report.get("lyric_alignment") or {}
         job.update({
             "status": "completed",
             "progress": 1.0,
-            "message": "Gata: OpenUtau Core a generat vocile, iar WAV-urile au fost importate automat.",
+            "message": (
+                "Gata: toate vocile au WAV-uri valide la tempo-ul ales. "
+                + (f"OpenUtau Core a randat {len(rendered)} voci noi." if rendered
+                   else "Stem-urile existente au fost păstrate.")
+            ),
             "rendered_voices": list(rendered),
+            "preserved_voices": [voice for voice in voices if voice not in rendered],
             "stems": stem_status,
             "alignment_summary": {
                 "syllables": int(alignment.get("syllable_count", 0)),

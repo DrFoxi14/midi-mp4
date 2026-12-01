@@ -98,3 +98,62 @@ def test_automatic_job_renders_all_tracks_and_imports_them_atomically(tmp_path, 
     assert job["stems"]["usable_count"] == 4
     for voice in ("Soprano", "Alto", "Tenor", "Bass"):
         assert main_module.vocal_stem_path(tmp_path / "vocal-stems", voice).is_file()
+
+
+def test_automatic_job_preserves_matching_stems_and_renders_only_missing_voices(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    main_module._commit_generated_vocal_stems(
+        record,
+        {"Soprano": _wav_bytes()},
+        100.0,
+        {"Soprano": "female-ro"},
+    )
+    existing_soprano = main_module.vocal_stem_path(tmp_path / "vocal-stems", "Soprano").read_bytes()
+    rendered_parts: list[int] = []
+
+    class FakeOpenUtauAPI:
+        def status(self):
+            return {
+                "available": True,
+                "singers": [
+                    {"id": "female-ro", "name": "Romanian Female"},
+                    {"id": "male-ro", "name": "Romanian Male"},
+                ],
+            }
+
+        def render_part(self, project_path, part_index, sample_rate=44100):
+            rendered_parts.append(part_index)
+            return _wav_bytes(sample_rate)
+
+    def fake_build(score, output_path, reference_bpm, male_singer_id, female_singer_id):
+        output_path.write_text("test ustx", encoding="utf-8")
+        return {
+            "voices": ["Soprano", "Alto", "Tenor", "Bass"],
+            "lyric_alignment": {"events": [], "syllable_count": 0, "melisma_count": 0, "pause_count": 0},
+        }
+
+    monkeypatch.setattr(main_module, "get_score", lambda _score_id: record)
+    monkeypatch.setattr(main_module, "OpenUtauAPIClient", FakeOpenUtauAPI)
+    monkeypatch.setattr(main_module, "build_romanian_ustx", fake_build)
+    monkeypatch.setitem(
+        main_module.romanian_vocal_jobs,
+        "test-preserve-job",
+        {"job_id": "test-preserve-job", "score_id": "test-score", "status": "queued"},
+    )
+
+    main_module._run_romanian_vocal_job(
+        "test-preserve-job",
+        "test-score",
+        {
+            "reference_bpm": 100,
+            "male_singer_id": "male-ro",
+            "female_singer_id": "female-ro",
+        },
+    )
+
+    job = main_module.romanian_vocal_jobs["test-preserve-job"]
+    assert job["status"] == "completed"
+    assert rendered_parts == [1, 2, 3]
+    assert job["preserved_voices"] == ["Soprano"]
+    assert job["stems"]["usable_count"] == 4
+    assert main_module.vocal_stem_path(tmp_path / "vocal-stems", "Soprano").read_bytes() == existing_soprano

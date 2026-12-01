@@ -20,7 +20,8 @@
   function clearError() { errorBanner.hidden = true; errorBanner.textContent = ""; }
   function canExportVideo() {
     return Boolean(state.scoreId && state.health && state.health.video_export_available
-      && $("accept-reflowed").checked && !state.videoJobId && !state.voiceVideoJobId);
+      && $("accept-reflowed").checked && !state.videoJobId && !state.voiceVideoJobId
+      && !state.romanianVocalJobId);
   }
   function updateVideoExportAvailability() {
     const button = $("export-video");
@@ -33,7 +34,8 @@
   }
   function setBusy(busy, text) {
     $("browse").disabled = busy;
-    $("new-score").disabled = busy || Boolean(state.videoJobId) || Boolean(state.voiceVideoJobId);
+    $("new-score").disabled = busy || Boolean(state.videoJobId)
+      || Boolean(state.voiceVideoJobId) || Boolean(state.romanianVocalJobId);
     const videoButton = $("export-video");
     if (videoButton) videoButton.disabled = busy || !canExportVideo();
     const voiceVideoButton = $("export-voice-videos");
@@ -1500,8 +1502,91 @@
     }
   }
 
+  async function runRomanianVocalJobAndWait() {
+    if (state.romanianVocalJobId) {
+      throw new Error("Randarea vocilor este deja în curs. Așteaptă să se termine.");
+    }
+    const femaleSinger = $("romanian-female-singer").value;
+    const maleSinger = $("romanian-male-singer").value;
+    if (!femaleSinger || !maleSinger) {
+      throw new Error("Selectează voicebank-ul feminin și masculin pentru generarea cântării.");
+    }
+    const startResponse = await fetch(
+      "/api/scores/" + encodeURIComponent(state.scoreId) + "/render-romanian-vocals",
+      {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          reference_bpm: Number($("tempo").value),
+          female_singer_id: femaleSinger,
+          male_singer_id: maleSinger
+        })
+      }
+    );
+    const started = await startResponse.json().catch(() => ({}));
+    if (!startResponse.ok) {
+      throw new Error(started.detail || "Nu am putut porni motorul vocal DiffSinger.");
+    }
+
+    const jobId = started.job_id;
+    state.romanianVocalJobId = jobId;
+    $("new-score").disabled = true;
+    $("romanian-vocal-progress").hidden = false;
+    $("romanian-vocal-progress").value = 0;
+    updateRomanianProjectButton();
+    updateVideoExportAvailability();
+
+    while (state.romanianVocalJobId === jobId) {
+      await new Promise(resolve => window.setTimeout(resolve, 1000));
+      let response;
+      try {
+        response = await fetch("/api/romanian-vocal-jobs/" + encodeURIComponent(jobId));
+      } catch (_err) {
+        $("voice-video-pack-status").textContent =
+          "Conexiunea cu jobul vocal s-a întrerupt temporar. Reîncerc verificarea progresului…";
+        continue;
+      }
+      const job = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        state.romanianVocalJobId = null;
+        $("new-score").disabled = false;
+        updateRomanianProjectButton();
+        updateVideoExportAvailability();
+        throw new Error(job.detail || "Jobul vocal nu mai este disponibil.");
+      }
+
+      const percent = Math.round(Number(job.progress || 0) * 100);
+      $("romanian-vocal-progress").value = percent;
+      $("romanian-vocal-render-status").textContent =
+        percent + "% · " + (job.message || "OpenUtau Core procesează vocile…");
+      $("voice-video-pack-status").textContent =
+        "Etapa 1/2 · voci cântate " + percent + "% · " + (job.message || "Se randează…");
+
+      if (job.status === "completed") {
+        state.romanianVocalJobId = null;
+        $("new-score").disabled = false;
+        $("romanian-vocal-progress").value = 100;
+        await refreshVocalStemStatus();
+        invalidateAudioMixPreview("Vocile cântate au fost generate. Mixul audio va folosi WAV-urile actualizate.");
+        invalidateVideoMixPreview("Vocile cântate au fost generate. Mixul video va folosi WAV-urile actualizate.");
+        updateRomanianProjectButton();
+        updateVideoExportAvailability();
+        return job;
+      }
+
+      if (job.status === "failed") {
+        state.romanianVocalJobId = null;
+        $("new-score").disabled = false;
+        updateRomanianProjectButton();
+        updateVideoExportAvailability();
+        throw new Error(job.error || job.message || "Randarea vocală a eșuat.");
+      }
+    }
+    throw new Error("Jobul vocal a fost oprit înainte de finalizare.");
+  }
+
   async function createVoiceVideoPack() {
-    if (!state.scoreId || state.voiceVideoJobId) return;
+    if (!state.scoreId || state.voiceVideoJobId || state.romanianVocalJobId) return;
     if (!$("accept-reflowed").checked) {
       $("voice-video-pack-status").textContent = "Bifează mai întâi confirmarea privind rearanjarea partiturii.";
       return;
@@ -1512,8 +1597,31 @@
     $("voice-video-progress").value = 0;
     button.disabled = true;
     button.textContent = "Se pregătește…";
-    $("voice-video-pack-status").textContent = "Pornesc randarea locală pentru fiecare voce.";
+    $("new-score").disabled = true;
     try {
+      // Prefer real sung WAVs. When the local DiffSinger API is running, generate
+      // any missing, stale or tempo-mismatched voices before rendering videos.
+      await refreshVocalStemStatus();
+      const bpm = Number($("tempo").value);
+      const stemRows = state.vocalStemStatus?.voices || [];
+      const allVoicesHaveSungWav = stemRows.length > 0 && stemRows.every(item =>
+        item.usable && Math.abs(Number(item.reference_bpm || 0) - bpm) <= 0.01
+      );
+      const vocalApiReady = Boolean(state.health?.openutau_api?.available);
+
+      if (vocalApiReady && !allVoicesHaveSungWav) {
+        button.textContent = "Se generează vocile…";
+        $("voice-video-pack-status").textContent =
+          "Etapa 1/2 · verific voicebank-urile și generez automat vocile cântate lipsă.";
+        await runRomanianVocalJobAndWait();
+      } else if (!vocalApiReady && !allVoicesHaveSungWav) {
+        $("voice-video-pack-status").textContent =
+          "OpenUtau Core API nu este conectat. Continui cu WAV-urile importate; vocile fără WAV vor folosi synth instrumental.";
+      } else {
+        $("voice-video-pack-status").textContent =
+          "Toate vocile au deja WAV-uri valide la tempo-ul ales. Pregătesc videoclipurile.";
+      }
+
       const response = await fetch("/api/scores/" + encodeURIComponent(scoreId) + "/voice-video-pack", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1528,14 +1636,14 @@
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Nu am putut porni randarea videoclipurilor pe voci.");
       state.voiceVideoJobId = result.job_id;
-      $("new-score").disabled = true;
-      button.textContent = "Se randează…";
-      $("voice-video-pack-status").textContent = "Job pornit. Poți urmări progresul fiecărei voci aici.";
+      button.textContent = "Se randează videoclipurile…";
+      $("voice-video-pack-status").textContent = "Etapa 2/2 · randarea locală a videoclipurilor pentru fiecare voce a început.";
       updateVideoExportAvailability();
       pollVoiceVideoPackJob();
     } catch (err) {
+      $("new-score").disabled = false;
       $("voice-video-pack-status").textContent = err.message || String(err);
-      button.textContent = "↓ Generează toate videoclipurile pe voci";
+      button.textContent = "↓ Generează voci umane + toate videoclipurile";
       updateVideoExportAvailability();
     }
   }
@@ -2106,6 +2214,7 @@
       const response = await fetch("/api/scores/" + state.scoreId + "/vocal-stems");
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Nu pot citi starea pistelor vocale.");
+      state.vocalStemStatus = result;
       const rows = result.voices || [];
       const engine = result.engine || {};
       if ($("vocal-engine-status") && engine.message) {
@@ -2120,6 +2229,7 @@
         + " WAV-urile trebuie randate la tempo-ul selectat (" + $("tempo").value + " BPM).";
       const selected = rows.find(item => item.voice === $("vocal-stem-voice").value);
       $("remove-vocal-stem").disabled = !state.scoreId || !selected || !selected.uploaded;
+      return result;
     } catch (err) {
       $("vocal-stem-status").textContent = err.message || String(err);
     }
@@ -2205,7 +2315,8 @@
         state.scoreId && state.health?.openutau_api?.available
         && $("romanian-female-singer")?.value && $("romanian-male-singer")?.value
       );
-      automaticButton.disabled = !ready || Boolean(state.romanianVocalJobId);
+      automaticButton.disabled = !ready || Boolean(state.romanianVocalJobId)
+        || Boolean(state.voiceVideoJobId) || Boolean(state.videoJobId);
     }
   }
 
@@ -2239,6 +2350,7 @@
       state.romanianVocalJobId = result.job_id;
       $("new-score").disabled = true;
       updateRomanianProjectButton();
+      updateVideoExportAvailability();
       pollRomanianVocalJob();
     } catch (err) {
       $("romanian-vocal-render-status").textContent = err.message || String(err);
@@ -2286,6 +2398,7 @@
         invalidateAudioMixPreview("Vocile cântate au fost generate. Ascultă din nou mixul audio.");
         invalidateVideoMixPreview("Vocile cântate au fost generate. Ascultă din nou mixul video.");
         updateRomanianProjectButton();
+        updateVideoExportAvailability();
         return;
       }
 
@@ -2295,6 +2408,7 @@
         $("new-score").disabled = false;
         $("romanian-vocal-render-status").textContent = job.error || job.message || "Randarea vocală a eșuat.";
         updateRomanianProjectButton();
+        updateVideoExportAvailability();
         return;
       }
       window.setTimeout(() => pollRomanianVocalJob(), 1000);
@@ -2561,6 +2675,7 @@
     $("import-openutau-exports").disabled = true;
     state.vocalProjectId = null;
     state.romanianVocalJobId = null;
+    state.vocalStemStatus = null;
     $("remove-vocal-stem").disabled = true;
     $("vocal-stem-file").value = "";
     const ustxDownloadLink = $("vocal-ustx-download");

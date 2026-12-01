@@ -112,7 +112,7 @@ The Romanian grapheme-to-phoneme pass is deterministic and rule-based. When a se
 
 ## Automated Romanian singing (optional local OpenUtau Core API)
 
-MIDI-MP4 can render each generated SATB USTX part to a separate PCM WAV through the companion **OpenUtau Core API**. When the local service is running, choose the female and male DiffSinger banks and press **Generează automat vocile WAV**. MIDI-MP4 sends the generated USTX to the local API, renders each track separately, validates all returned WAV files, then stores the vocal stems atomically in the score library. The normal audio/video export path then uses those sung WAVs.
+MIDI-MP4 can render each generated SATB USTX part to a separate PCM WAV through the companion **OpenUtau Core API**. When the local service is running and female/male DiffSinger banks are selected, the final **Generează voci umane + toate videoclipurile** action checks the existing stems and automatically renders any missing, stale or wrong-tempo voices before creating the four separate videos. Existing valid WAVs are preserved. You can also use **Generează automat vocile WAV** on its own; MIDI-MP4 renders each required track, validates the WAVs and imports the vocal stems atomically.
 
 The companion API is a separate project and is not bundled into this repository. It requires the .NET 8 SDK, the OpenUtau Core submodule, the same local DiffSinger voicebanks, and the required DiffSinger renderers/vocoders. One way to prepare it is:
 
