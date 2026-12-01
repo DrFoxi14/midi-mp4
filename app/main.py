@@ -25,6 +25,7 @@ from app.vocals import (
 )
 from app.romanian_singing import build_romanian_ustx, romanian_singing_status
 from app.openutau import launch_project as launch_openutau_project, openutau_status
+from app.openutau_api import OpenUtauAPIClient, OpenUtauAPIError, openutau_api_status
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -45,6 +46,7 @@ class ScoreRecord:
 scores: dict[str, ScoreRecord] = {}
 video_jobs: dict[str, dict] = {}
 voice_video_jobs: dict[str, dict] = {}
+romanian_vocal_jobs: dict[str, dict] = {}
 app = FastAPI(title="MIDI-MP4 Local", version="0.1.0",
               description="Local-only SATB score analysis and MIDI generation.",
               docs_url="/api/docs", redoc_url=None)
@@ -466,6 +468,203 @@ def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any
         })
 
 
+def _commit_generated_vocal_stems(
+    record: ScoreRecord,
+    rendered_audio: dict[str, bytes],
+    reference_bpm: float,
+    singer_by_voice: dict[str, str],
+) -> dict[str, Any]:
+    """Validate all rendered WAVs, then atomically replace the score's vocal stems."""
+    if not rendered_audio:
+        raise ValueError("Motorul vocal nu a produs nicio pistă WAV.")
+    voices = list(record.score.voice_order or record.score.part_names.keys())
+    unknown = sorted(set(rendered_audio) - set(voices))
+    if unknown:
+        raise ValueError("Motorul vocal a returnat voci care nu există în partitură: " + ", ".join(unknown))
+
+    staging_root = Path(tempfile.mkdtemp(prefix=".openutau-api-stems-", dir=record.directory))
+    stems_dir = record.directory / "vocal-stems"
+    staged: dict[str, dict[str, Any]] = {}
+    targets: list[dict[str, Any]] = []
+    try:
+        for voice, data in rendered_audio.items():
+            if not isinstance(data, bytes) or len(data) > MAX_VOCAL_STEM_BYTES:
+                raise ValueError(f"WAV-ul randat pentru {voice} depășește limita locală sau nu este binar.")
+            staged_wav = staging_root / (voice_slug(voice) + ".wav")
+            staged_wav.write_bytes(data)
+            info = validate_vocal_wav(staged_wav)
+            metadata_path = staging_root / (voice_slug(voice) + ".json")
+            metadata_path.write_text(
+                json.dumps({
+                    "voice": voice,
+                    "source_filename": "OpenUtau-Core-DiffSinger-" + voice_slug(voice) + ".wav",
+                    "engine": "OpenUtau Core API / DiffSinger",
+                    "singer_id": singer_by_voice.get(voice),
+                    "reference_bpm": float(reference_bpm),
+                    **info,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            staged[voice] = {
+                "wav": staged_wav,
+                "metadata": metadata_path,
+                "wav_target": vocal_stem_path(stems_dir, voice),
+                "metadata_target": vocal_stem_metadata_path(stems_dir, voice),
+            }
+
+        stems_dir.mkdir(parents=True, exist_ok=True)
+        backup_dir = staging_root / "backup"
+        backup_dir.mkdir()
+        for voice, item in staged.items():
+            for kind, target in (("wav", item["wav_target"]), ("metadata", item["metadata_target"])):
+                backup = backup_dir / (voice_slug(voice) + "." + kind)
+                existed = target.is_file()
+                if existed:
+                    shutil.copy2(target, backup)
+                targets.append({
+                    "target": target,
+                    "backup": backup,
+                    "existed": existed,
+                    "voice": voice,
+                })
+
+        try:
+            for item in staged.values():
+                os.replace(item["wav"], item["wav_target"])
+                os.replace(item["metadata"], item["metadata_target"])
+        except OSError as exc:
+            for target_info in reversed(targets):
+                try:
+                    if target_info["existed"] and target_info["backup"].exists():
+                        os.replace(target_info["backup"], target_info["target"])
+                    elif not target_info["existed"]:
+                        target_info["target"].unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise ValueError("Nu am putut salva atomic toate vocile randate; modificările au fost anulate.") from exc
+
+        return list_vocal_stems(stems_dir, voices)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def _run_romanian_vocal_job(job_id: str, score_id: str, options: dict[str, Any]) -> None:
+    """Create one Romanian USTX, render each DiffSinger part via OpenUtau Core, and import the WAVs."""
+    job = romanian_vocal_jobs.get(job_id)
+    if not job:
+        return
+    job.update({
+        "status": "running",
+        "progress": 0.02,
+        "message": "Verific OpenUtau Core și pregătesc proiectul vocal românesc.",
+    })
+    project_dir: Path | None = None
+    try:
+        record = get_score(score_id)
+        client = OpenUtauAPIClient()
+        api_status = client.status()
+        if not api_status.get("available"):
+            raise OpenUtauAPIError(api_status.get("message") or "OpenUtau Core API nu este pregătit pentru randare.")
+        available_ids = {item["id"] for item in api_status.get("singers", [])}
+        required_ids = {options["male_singer_id"], options["female_singer_id"]}
+        missing_ids = sorted(required_ids - available_ids)
+        if missing_ids:
+            raise OpenUtauAPIError(
+                "Voicebank-urile selectate nu sunt încărcate de OpenUtau Core API: " + ", ".join(missing_ids)
+                + ". Verifică dacă serviciul folosește același folder de voicebank-uri ca MIDI-MP4."
+            )
+
+        projects_dir = record.directory / "vocal-projects"
+        projects_dir.mkdir(parents=True, exist_ok=True)
+        project_id = uuid.uuid4().hex
+        project_dir = projects_dir / project_id
+        project_dir.mkdir(parents=False, exist_ok=False)
+        project_path = project_dir / f"{project_id}.ustx"
+        report_path = project_dir / "alignment.json"
+
+        job.update({
+            "project_id": project_id,
+            "download_url": f"/api/scores/{score_id}/vocal-projects/{project_id}.ustx",
+            "report_url": f"/api/scores/{score_id}/vocal-projects/{project_id}.json",
+            "progress": 0.08,
+            "message": "Construiesc pistele USTX cu versuri și foneme aliniate.",
+        })
+        report = build_romanian_ustx(
+            record.score,
+            project_path,
+            options["reference_bpm"],
+            male_singer_id=options["male_singer_id"],
+            female_singer_id=options["female_singer_id"],
+        )
+        public_report = {key: value for key, value in report.items() if key != "path"}
+        public_report["reference_bpm"] = float(options["reference_bpm"])
+        report_path.write_text(
+            json.dumps(public_report, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        voices = list(report.get("voices") or [])
+        if not voices:
+            raise ValueError("Proiectul USTX nu conține partide vocale randabile.")
+        singer_by_voice = {
+            voice: (
+                options["female_singer_id"]
+                if voice in {"Soprano", "Alto"}
+                else options["male_singer_id"]
+            )
+            for voice in voices
+        }
+        rendered: dict[str, bytes] = {}
+        for index, voice in enumerate(voices):
+            job["progress"] = 0.12 + 0.78 * (index / len(voices))
+            job["message"] = f"OpenUtau Core randează {voice} ({index + 1}/{len(voices)})."
+            rendered[voice] = client.render_part(project_path, index, sample_rate=44100)
+            job["progress"] = 0.12 + 0.78 * ((index + 1) / len(voices))
+            job["message"] = f"Vocea {voice} a fost randată; verific WAV-ul."
+
+        job["message"] = "Validez toate pistele WAV și le salvez în biblioteca locală."
+        stem_status = _commit_generated_vocal_stems(
+            record,
+            rendered,
+            options["reference_bpm"],
+            singer_by_voice,
+        )
+        alignment = public_report.get("lyric_alignment") or {}
+        job.update({
+            "status": "completed",
+            "progress": 1.0,
+            "message": "Gata: OpenUtau Core a generat vocile, iar WAV-urile au fost importate automat.",
+            "rendered_voices": list(rendered),
+            "stems": stem_status,
+            "alignment_summary": {
+                "syllables": int(alignment.get("syllable_count", 0)),
+                "melismas": int(alignment.get("melisma_count", 0)),
+                "pauses": int(alignment.get("pause_count", 0)),
+                "notes": len(alignment.get("events", [])),
+            },
+        })
+    except (OpenUtauAPIError, ValueError, OSError) as exc:
+        job.update({
+            "status": "failed",
+            "progress": 1.0,
+            "message": str(exc),
+            "error": str(exc)[:1000],
+        })
+        if project_dir and (project_dir / f"{job.get('project_id', '')}.ustx").is_file():
+            job["message"] += " Proiectul USTX a fost păstrat pentru randare manuală."
+    except Exception as exc:
+        message = "Randarea vocală automată a eșuat din cauza unei erori interne."
+        job.update({
+            "status": "failed",
+            "progress": 1.0,
+            "message": message,
+            "error": str(exc)[:1000],
+        })
+        if project_dir and (project_dir / f"{job.get('project_id', '')}.ustx").is_file():
+            job["message"] += " Proiectul USTX a fost păstrat pentru randare manuală."
+
+
+
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
@@ -500,6 +699,7 @@ def health() -> dict:
         "vocal_synthesis": vocal_engine_status(),
         "romanian_singing": romanian_singing_status(),
         "openutau": openutau_status(),
+        "openutau_api": openutau_api_status(),
     }
 
 
@@ -648,7 +848,7 @@ def start_video_job(score_id: str, request: VideoExportRequest, background_tasks
         request.volume_by_voice, set(record.score.part_names)
     )
     active_jobs = sum(
-        1 for collection in (video_jobs, voice_video_jobs)
+        1 for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
         for job in collection.values()
         if job.get("status") in {"queued", "running"}
     )
@@ -835,10 +1035,10 @@ def delete_saved_library_score(score_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Partitura nu există în biblioteca locală.")
     if any(
         job.get("score_id") == score_id and job.get("status") in {"queued", "running"}
-        for collection in (video_jobs, voice_video_jobs)
+        for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
         for job in collection.values()
     ):
-        raise HTTPException(status_code=409, detail="Partitura are un export video în curs. Așteaptă să se termine.")
+        raise HTTPException(status_code=409, detail="Partitura are o randare audio/video în curs. Așteaptă să se termine.")
     scores.pop(score_id, None)
     try:
         shutil.rmtree(folder)
@@ -1198,7 +1398,7 @@ def create_voice_video_pack(
         request.volume_by_voice, set(record.score.part_names)
     )
     active_jobs = sum(
-        1 for collection in (video_jobs, voice_video_jobs)
+        1 for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
         for job in collection.values()
         if job.get("status") in {"queued", "running"}
     )
@@ -1840,6 +2040,71 @@ class OpenRomanianProjectRequest(BaseModel):
     female_singer_id: str = Field(min_length=1, max_length=512)
 
 
+@app.post("/api/scores/{score_id}/render-romanian-vocals", status_code=202)
+def start_romanian_vocal_render(
+    score_id: str,
+    request: OpenRomanianProjectRequest,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    """Render every Romanian SATB USTX part via the local OpenUtau Core API."""
+    get_score(score_id)
+    api_status = openutau_api_status()
+    if not api_status.get("available"):
+        raise HTTPException(
+            status_code=503,
+            detail=api_status.get("message") or "OpenUtau Core API nu este disponibil local.",
+        )
+    available_ids = {item["id"] for item in api_status.get("singers", [])}
+    missing = sorted({request.male_singer_id, request.female_singer_id} - available_ids)
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail="Voicebank-urile selectate nu sunt încărcate de OpenUtau Core API: " + ", ".join(missing),
+        )
+    if any(
+        job.get("status") in {"queued", "running"}
+        for collection in (romanian_vocal_jobs, voice_video_jobs, video_jobs)
+        for job in collection.values()
+        if job.get("score_id") == score_id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Partitura are deja o randare audio/video în curs. Așteaptă finalizarea ei.",
+        )
+    if any(job.get("status") in {"queued", "running"} for job in romanian_vocal_jobs.values()):
+        raise HTTPException(status_code=429, detail="OpenUtau Core randează deja un alt proiect. Așteaptă finalizarea lui.")
+
+    job_id = uuid.uuid4().hex
+    romanian_vocal_jobs[job_id] = {
+        "job_id": job_id,
+        "score_id": score_id,
+        "status": "queued",
+        "progress": 0.0,
+        "message": "În coada motorului vocal local.",
+        "rendered_voices": [],
+    }
+    background_tasks.add_task(_run_romanian_vocal_job, job_id, score_id, request.model_dump())
+    return {"job_id": job_id, "status": "queued", "status_url": f"/api/romanian-vocal-jobs/{job_id}"}
+
+
+@app.get("/api/romanian-vocal-jobs/{job_id}")
+def romanian_vocal_job_status(job_id: str) -> dict:
+    job = romanian_vocal_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Jobul de randare vocală nu există în sesiunea curentă.")
+    result = {key: value for key, value in job.items() if key != "error"}
+    if job.get("status") == "completed":
+        result["stems_url"] = f"/api/scores/{job['score_id']}/vocal-stems"
+    if job.get("status") == "failed":
+        result["error"] = job.get("error", job.get("message", "Randarea vocală a eșuat."))
+    return result
+
+
+@app.get("/api/openutau-api/status")
+def get_openutau_api_status() -> dict:
+    return openutau_api_status()
+
+
 @app.post("/api/scores/{score_id}/open-romanian-project")
 async def create_and_open_romanian_project(
     score_id: str,
@@ -2373,7 +2638,7 @@ def delete_score(score_id: str) -> dict:
     record = get_score(score_id)
     if any(
         j.get("score_id") == score_id and j.get("status") in {"queued", "running"}
-        for collection in (video_jobs, voice_video_jobs)
+        for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
         for j in collection.values()
     ):
         raise HTTPException(status_code=409, detail="Partitura are un export video în curs. Așteaptă să se termine.")

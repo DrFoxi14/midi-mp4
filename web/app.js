@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, vocalProjectId: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
+  const state = { scoreId: null, score: null, vocalProjectId: null, romanianVocalJobId: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
@@ -2197,10 +2197,112 @@
   function updateRomanianProjectButton() {
     const downloadButton = $("download-vocal-project");
     const openButton = $("open-vocal-project");
-    // Keep the legacy project handoff available even when no DiffSinger bank is
-    // installed; clicking either action explains the missing singer selection.
+    const automaticButton = $("render-romanian-vocals");
     if (downloadButton) downloadButton.disabled = !state.scoreId;
     if (openButton) openButton.disabled = !state.scoreId;
+    if (automaticButton) {
+      const ready = Boolean(
+        state.scoreId && state.health?.openutau_api?.available
+        && $("romanian-female-singer")?.value && $("romanian-male-singer")?.value
+      );
+      automaticButton.disabled = !ready || Boolean(state.romanianVocalJobId);
+    }
+  }
+
+  async function renderRomanianVocalsAutomatically() {
+    if (!state.scoreId || state.romanianVocalJobId) return;
+    const femaleSinger = $("romanian-female-singer").value;
+    const maleSinger = $("romanian-male-singer").value;
+    if (!femaleSinger || !maleSinger) {
+      $("romanian-vocal-render-status").textContent = "Selectează voicebank-ul feminin și masculin.";
+      return;
+    }
+    const button = $("render-romanian-vocals");
+    button.disabled = true;
+    button.textContent = "Se pregătesc vocile…";
+    $("romanian-vocal-progress").hidden = false;
+    $("romanian-vocal-progress").value = 0;
+    $("romanian-vocal-render-status").textContent = "Construiesc proiectul vocal și îl trimit motorului OpenUtau Core local…";
+    try {
+      const result = await jsonRequest(
+        "/api/scores/" + state.scoreId + "/render-romanian-vocals",
+        {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            reference_bpm: Number($("tempo").value),
+            female_singer_id: femaleSinger,
+            male_singer_id: maleSinger
+          })
+        }
+      );
+      state.romanianVocalJobId = result.job_id;
+      $("new-score").disabled = true;
+      updateRomanianProjectButton();
+      pollRomanianVocalJob();
+    } catch (err) {
+      $("romanian-vocal-render-status").textContent = err.message || String(err);
+      button.textContent = "♫ Încearcă din nou să generezi vocile";
+      $("new-score").disabled = false;
+      updateRomanianProjectButton();
+    }
+  }
+
+  async function pollRomanianVocalJob() {
+    const jobId = state.romanianVocalJobId;
+    if (!jobId) return;
+    try {
+      const response = await fetch("/api/romanian-vocal-jobs/" + encodeURIComponent(jobId));
+      const job = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(job.detail || "Nu pot citi progresul randării vocale.");
+      const percent = Math.round(Number(job.progress || 0) * 100);
+      $("romanian-vocal-progress").value = percent;
+      $("romanian-vocal-render-status").textContent =
+        percent + "% · " + (job.message || "OpenUtau Core procesează vocile…");
+
+      if (job.download_url) {
+        $("vocal-ustx-download").href = job.download_url;
+        $("vocal-ustx-download").download = "Romanian-SATB.ustx";
+        $("vocal-ustx-download").hidden = false;
+      }
+      if (job.report_url) {
+        $("vocal-alignment-report").href = job.report_url;
+        $("vocal-alignment-report").download = "Romanian-lyric-alignment.json";
+        $("vocal-alignment-report").hidden = false;
+      }
+
+      if (job.status === "completed") {
+        state.romanianVocalJobId = null;
+        $("romanian-vocal-progress").value = 100;
+        $("render-romanian-vocals").textContent = "♫ Regenerează automat vocile WAV";
+        $("new-score").disabled = false;
+        const voices = Array.isArray(job.rendered_voices) ? job.rendered_voices.join(", ") : "";
+        const counts = job.alignment_summary || {};
+        $("romanian-vocal-render-status").textContent =
+          "Randare terminată · " + voices + " · "
+          + Number(counts.syllables || 0) + " silabe · "
+          + Number(counts.melismas || 0) + " melisme. WAV-urile au fost salvate local.";
+        await refreshVocalStemStatus();
+        invalidateAudioMixPreview("Vocile cântate au fost generate. Ascultă din nou mixul audio.");
+        invalidateVideoMixPreview("Vocile cântate au fost generate. Ascultă din nou mixul video.");
+        updateRomanianProjectButton();
+        return;
+      }
+
+      if (job.status === "failed") {
+        state.romanianVocalJobId = null;
+        $("render-romanian-vocals").textContent = "♫ Încearcă din nou să generezi vocile";
+        $("new-score").disabled = false;
+        $("romanian-vocal-render-status").textContent = job.error || job.message || "Randarea vocală a eșuat.";
+        updateRomanianProjectButton();
+        return;
+      }
+      window.setTimeout(() => pollRomanianVocalJob(), 1000);
+    } catch (err) {
+      $("romanian-vocal-render-status").textContent =
+        (err.message || String(err)) + " Reîncerc verificarea progresului…";
+      window.setTimeout(() => pollRomanianVocalJob(), 2500);
+    }
   }
 
   function populateRomanianSingerOptions(status) {
@@ -2458,6 +2560,7 @@
     $("open-vocal-project").disabled = true;
     $("import-openutau-exports").disabled = true;
     state.vocalProjectId = null;
+    state.romanianVocalJobId = null;
     $("remove-vocal-stem").disabled = true;
     $("vocal-stem-file").value = "";
     const ustxDownloadLink = $("vocal-ustx-download");
@@ -2570,12 +2673,15 @@
   $("export-audio-pack").addEventListener("click", downloadAudioPack);
   $("upload-vocal-stem").addEventListener("click", uploadVocalStem);
   $("open-vocal-project").addEventListener("click", openRomanianProject);
+  $("render-romanian-vocals").addEventListener("click", renderRomanianVocalsAutomatically);
   function invalidateOpenUtauProject() {
-    if (!state.vocalProjectId) return;
-    state.vocalProjectId = null;
-    $("import-openutau-exports").disabled = true;
-    $("vocal-stem-status").textContent =
-      "Setările de voce sau tempo s-au schimbat. Generează din nou proiectul înainte de a importa WAV-urile OpenUtau.";
+    if (state.vocalProjectId) {
+      state.vocalProjectId = null;
+      $("import-openutau-exports").disabled = true;
+      $("vocal-stem-status").textContent =
+        "Setările de voce sau tempo s-au schimbat. Generează din nou proiectul înainte de a importa WAV-urile OpenUtau.";
+    }
+    updateRomanianProjectButton();
   }
   $("romanian-female-singer").addEventListener("change", invalidateOpenUtauProject);
   $("romanian-male-singer").addEventListener("change", invalidateOpenUtauProject);
@@ -2700,6 +2806,12 @@
       $("openutau-status").textContent = openUtau.message
         || "Nu am putut verifica disponibilitatea aplicației OpenUtau.";
     }
+    const openUtauApi = health.openutau_api || {};
+    if ($("openutau-api-status")) {
+      $("openutau-api-status").textContent = openUtauApi.message
+        || "OpenUtau Core API nu a putut fi verificat.";
+    }
+    updateRomanianProjectButton();
     const omr = health.omr || {};
     $("omr-status").textContent = omr.available
       ? "OMR-SATB local activ: poți importa PDF-uri și fotografii ale partiturilor. " + (omr.directory || "")

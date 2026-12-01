@@ -106,7 +106,37 @@ A note's complete duration belongs to the syllable, but its consonants and vowel
 
 The Romanian grapheme-to-phoneme pass is deterministic and rule-based. When a selected singer is a NeoDIVA Multi-Dict voicebank with the Romanian `ro/` inventory, MIDI-MP4 emits native Romanian phoneme tokens (including `ro/ax`, `ro/ux`, `ro/sh`, `ro/ts`, `ro/ch`, `ro/dg`, `ro/ea`, `ro/eo`, and `ro/oa`) and does not fall back to English ARPAbet. For other DiffSinger banks it can build an approximate cross-language project and records the substitutions. It rejects a syllable when the selected singer does not expose the required phones.
 
-**Important quality boundary:** the repository does not bundle a Romanian-trained DiffSinger model, singer voicebank, or vocoder. The actual neural WAV render is still performed by OpenUtau; MIDI-MP4 does not yet have a working headless DiffSinger renderer. The one-click action only creates and opens the project. Listen to the rendered stems and check the alignment report before the final MP4.
+**Important quality boundary:** the repository does not bundle a Romanian-trained DiffSinger model, singer voicebank, or vocoder. Automatic per-voice WAV rendering is available when the separate local OpenUtau Core API service, compatible DiffSinger voicebanks and their renderers are installed and running. Without that service, MIDI-MP4 keeps the desktop OpenUtau handoff and manual WAV import. Listen to the rendered stems and check the alignment report before the final MP4.
+
+
+
+## Automated Romanian singing (optional local OpenUtau Core API)
+
+MIDI-MP4 can render each generated SATB USTX part to a separate PCM WAV through the companion **OpenUtau Core API**. When the local service is running, choose the female and male DiffSinger banks and press **Generează automat vocile WAV**. MIDI-MP4 sends the generated USTX to the local API, renders each track separately, validates all returned WAV files, then stores the vocal stems atomically in the score library. The normal audio/video export path then uses those sung WAVs.
+
+The companion API is a separate project and is not bundled into this repository. It requires the .NET 8 SDK, the OpenUtau Core submodule, the same local DiffSinger voicebanks, and the required DiffSinger renderers/vocoders. One way to prepare it is:
+
+~~~bash
+git clone --recurse-submodules https://github.com/stuffed-cat/openutau-api.git "$HOME/openutau-api"
+cd "$HOME/openutau-api"
+dotnet run --project src/OpenUtau.Api/OpenUtau.Api.csproj --urls http://127.0.0.1:5040
+~~~
+
+Keep that process running while using MIDI-MP4. The MIDI-MP4 client checks the DiffSinger singer-discovery and renderer endpoints, then calls the API's per-part WAV renderer. The default endpoint is http://127.0.0.1:5040.
+
+Optional environment variables for the MIDI-MP4 process:
+
+~~~bash
+export MIDI_MP4_OPENUTAU_API_URL="http://127.0.0.1:5040"
+# Only if the companion API has authentication enabled:
+export MIDI_MP4_OPENUTAU_API_KEY="your-local-api-key"
+# Remote hosts are rejected by default. Enable only when you explicitly accept
+# sending the USTX project and score content to that remote service:
+export MIDI_MP4_OPENUTAU_API_ALLOW_REMOTE="true"
+export MIDI_MP4_OPENUTAU_API_TIMEOUT_SECONDS="1800"
+~~~
+
+The API URL is restricted to loopback addresses by default. MIDI-MP4 does not install voicebanks or model weights, does not claim that a missing DiffSinger renderer is available, and preserves the generated USTX project if a render fails so the manual OpenUtau workflow remains possible. Verify the resulting audio by listening before publishing; phoneme mapping and a successful HTTP render do not prove natural pronunciation or musical quality.
 
 ## Optional OMR-SATB import (PDF, scan or photo)
 

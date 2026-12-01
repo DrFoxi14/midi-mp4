@@ -14,7 +14,7 @@ No SQL database is required for the current product. The application stores scor
 - Geometry: local Chromium/Playwright reads transformed SVG geometry. This is a measurement step, not the video renderer.
 - Frame composition: CairoSVG rasterizes the notation background; Pillow draws the cursor and highlights.
 - Encoding: FFmpeg receives raw RGB frames through stdin and produces H.264/AAC. The renderer does not retain a PNG for every frame.
-- Singing: OpenUtau/DiffSinger and compatible locally installed singer/vocoder assets. The existing implementation currently generates a USTX project and imports manually rendered WAV stems; unattended local neural WAV rendering remains a separate engineering milestone.
+- Singing: OpenUtau/DiffSinger and compatible locally installed singer/vocoder assets. MIDI-MP4 generates a lyric-aligned Romanian USTX project. When the separate local OpenUtau Core API service is running, MIDI-MP4 can submit that USTX, render each voice part to WAV, validate the files and import the stems atomically. The desktop OpenUtau handoff and manual WAV import remain available as fallbacks. The API service, .NET runtime, voicebanks and DiffSinger renderers are not bundled with MIDI-MP4.
 
 ## Desktop OpenUtau handoff
 
