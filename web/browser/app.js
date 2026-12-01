@@ -472,6 +472,93 @@ import JSZip from "jszip";
     return String(Math.floor(safe / 60)).padStart(2, "0") + ":" + String(safe % 60).padStart(2, "0");
   }
 
+  function choirCueAtQuarter(positionQ, voices = selectedVoices()) {
+    if (!state.score) return {
+      measureLabel: "Măsură —",
+      beatLabel: "Bătaie —",
+      lyricText: "",
+      measureProgress: 0
+    };
+    const q = Math.max(0, Number(positionQ) || 0);
+    const measures = state.score.measures || [];
+    let measure = measures.find((item) => q >= item.start_q - 1e-4 && q < item.end_q - 1e-4);
+    if (!measure && measures.length) {
+      measure = q < measures[0].start_q ? measures[0] : measures[measures.length - 1];
+    }
+    const numerator = Math.max(1, Number(measure?.numerator) || 4);
+    const denominator = Math.max(1, Number(measure?.denominator) || 4);
+    const measureStart = Number(measure?.start_q) || 0;
+    const measureEnd = Math.max(measureStart + 0.001, Number(measure?.end_q) || measureStart + numerator * 4 / denominator);
+    const measureOffset = Math.max(0, q - measureStart);
+    const measureLength = Math.max(0.001, measureEnd - measureStart);
+    let beatLabel;
+
+    // In compound 6/8, 9/8 and 12/8, show both the conductor's dotted-quarter
+    // pulse and the internal eighth-note subdivision.
+    if (denominator === 8 && numerator >= 6 && numerator % 3 === 0) {
+      const groupLength = 3 * 4 / denominator;
+      const groupCount = numerator / 3;
+      const pulse = Math.min(groupCount, Math.floor(measureOffset / groupLength) + 1);
+      const subdivision = Math.min(3, Math.floor((measureOffset % groupLength) / (4 / denominator)) + 1);
+      beatLabel = "Pulsul " + pulse + "/" + groupCount + " · subdiviziunea " + subdivision + "/3";
+    } else {
+      const beatLength = 4 / denominator;
+      const beat = Math.min(numerator, Math.floor(measureOffset / beatLength) + 1);
+      beatLabel = "Bătaia " + beat + "/" + numerator;
+    }
+
+    const lyricByText = new Map();
+    for (const voice of voices) {
+      const lyricEvents = (state.score.notes || [])
+        .filter((event) => event.voice === voice && !event.is_rest && event.lyrics?.some((lyric) => lyric.text))
+        .sort((a, b) => a.start_q - b.start_q);
+      if (!lyricEvents.length) continue;
+      let active = null;
+      for (const event of lyricEvents) {
+        if (event.start_q <= q + 1e-4) active = event;
+        else break;
+      }
+      if (!active) active = lyricEvents[0];
+      const lyric = active.lyrics.find((item) => item.text);
+      if (!lyric) continue;
+      const suffix = ["begin", "middle"].includes(lyric.syllabic) ? "–" : "";
+      const text = lyric.text + suffix;
+      if (!lyricByText.has(text)) lyricByText.set(text, []);
+      lyricByText.get(text).push(voice);
+    }
+
+    const lyricParts = [...lyricByText.entries()];
+    let lyricText = "";
+    if (lyricParts.length === 1) {
+      lyricText = lyricParts[0][0];
+    } else if (lyricParts.length > 1) {
+      lyricText = lyricParts.map(([text, partVoices]) =>
+        partVoices.map((voice) => voice === "Bass" ? "Bas" : voice).join("/") + ": " + text
+      ).join("   ·   ");
+    }
+
+    return {
+      measureNumber: measure?.number || "—",
+      measureLabel: "Măsura " + (measure?.number || "—"),
+      beatLabel,
+      lyricText,
+      measureProgress: Math.max(0, Math.min(1, measureOffset / measureLength)),
+      measureIndex: measure?.index ?? -1
+    };
+  }
+
+  function updateChoirCueUI(cue) {
+    const lyric = $("lyric-now");
+    const location = $("measure-now");
+    if (lyric) {
+      lyric.textContent = cue?.lyricText || "Fără versuri în această partitură";
+      lyric.classList.toggle("lyric-empty", !cue?.lyricText);
+    }
+    if (location) {
+      location.textContent = [cue?.measureLabel, cue?.beatLabel].filter(Boolean).join("  ·  ");
+    }
+  }
+
   function resolvePartVoice(voiceLabel) {
     if (!state.score) return null;
     const partNames = state.score.part_names || {};
