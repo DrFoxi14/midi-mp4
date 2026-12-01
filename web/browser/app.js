@@ -21,7 +21,11 @@ import JSZip from "jszip";
     playbackDuration: 0,
     sourceXml: "",
     sourceName: "",
-    sourceType: ""
+    sourceType: "",
+    lastCursorQ: 0,
+    captureDestination: null,
+    videoRecorder: null,
+    videoRecording: false
   };
 
   function canonicalVoice(name) {
@@ -393,6 +397,69 @@ import JSZip from "jszip";
     $("error-banner").textContent = "";
   }
 
+  function prepareDisplayXml(xmlText, score) {
+    const doc = new DOMParser().parseFromString(xmlText, "application/xml");
+    const root = doc.documentElement;
+    if (!root || doc.querySelector("parsererror")) return xmlText;
+    const parts = [...root.children].filter((node) => node.localName === "part");
+    const desiredByPart = new Map();
+
+    for (const [voice, meta] of Object.entries(score.voice_metadata || {})) {
+      if (!meta || !Number.isInteger(Number(meta.part_index))) continue;
+      const desired = voice === "Soprano" || voice === "Alto" ? "G"
+        : voice === "Tenor" || voice === "Bass" ? "F" : "";
+      if (!desired) continue;
+      const key = Number(meta.part_index) + ":" + String(meta.staff || "1");
+      if (!desiredByPart.has(key)) desiredByPart.set(key, new Set());
+      desiredByPart.get(key).add(desired);
+    }
+
+    for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+      const part = parts[partIndex];
+      const staffTargets = new Map();
+      for (const [key, signs] of desiredByPart.entries()) {
+        const [partText, staffText] = key.split(":");
+        if (Number(partText) !== partIndex || signs.size !== 1) continue;
+        staffTargets.set(staffText, [...signs][0]);
+      }
+      if (!staffTargets.size) continue;
+      const measures = [...part.children].filter((node) => node.localName === "measure");
+      for (let measureIndex = 0; measureIndex < measures.length; measureIndex++) {
+        const measure = measures[measureIndex];
+        let attributes = [...measure.children].find((node) => node.localName === "attributes");
+        if (!attributes && measureIndex === 0) {
+          attributes = doc.createElement("attributes");
+          measure.insertBefore(attributes, measure.firstChild);
+        }
+        if (!attributes) continue;
+        for (const [staffNumber, sign] of staffTargets.entries()) {
+          let clef = [...attributes.children].find((node) =>
+            node.localName === "clef" && String(node.getAttribute("number") || "1") === staffNumber
+          );
+          if (!clef && measureIndex === 0) {
+            clef = doc.createElement("clef");
+            if (staffNumber !== "1") clef.setAttribute("number", staffNumber);
+            attributes.appendChild(clef);
+          }
+          if (!clef) continue;
+          let signNode = [...clef.children].find((node) => node.localName === "sign");
+          if (!signNode) {
+            signNode = doc.createElement("sign");
+            clef.appendChild(signNode);
+          }
+          signNode.textContent = sign;
+          let lineNode = [...clef.children].find((node) => node.localName === "line");
+          if (!lineNode) {
+            lineNode = doc.createElement("line");
+            clef.appendChild(lineNode);
+          }
+          lineNode.textContent = sign === "G" ? "2" : "4";
+        }
+      }
+    }
+    return new XMLSerializer().serializeToString(doc);
+  }
+
   async function renderScore(xmlText) {
     if (!window.opensheetmusicdisplay?.OpenSheetMusicDisplay) {
       throw new Error("Lipsește rendererul de partituri OSMD. Reîncarcă pagina după ce build-ul s-a terminat.");
@@ -405,13 +472,26 @@ import JSZip from "jszip";
       drawTitle: true,
       drawComposer: true,
       drawPartNames: true,
+      followCursor: true,
       pageFormat: "Endless",
       drawingParameters: "compacttight",
       newSystemFromXML: false
     });
-    await osmd.load(xmlText, state.score.title);
+    const displayXml = prepareDisplayXml(xmlText, state.score);
+    await osmd.load(displayXml, state.score.title);
     osmd.render();
     state.osmd = osmd;
+    state.lastCursorQ = 0;
+    try {
+      if (osmd.cursor) {
+        osmd.cursor.CursorOptions = { type: 1, color: "#ef5b70", alpha: 0.96, follow: true };
+        osmd.cursor.reset();
+        osmd.cursor.show();
+        osmd.cursor.update();
+      }
+    } catch (error) {
+      console.warn("OSMD cursor could not be initialized", error);
+    }
   }
 
   function showAnalysis(score) {
