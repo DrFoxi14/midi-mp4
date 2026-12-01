@@ -67,20 +67,19 @@ MuseScore 4 CLI is detected on PATH or in its standard macOS application locatio
 
 ## Browser-only GitHub Pages build
 
-A separate static client is available in `web/browser/`. It does not call FastAPI, Render, or any remote processing service.
+A static browser client is available in `web/browser/`. It does not call FastAPI, Render, or any remote processing service.
 
 - Import: MusicXML `.musicxml`, `.xml`, and compressed MusicXML `.mxl` (maximum source file size 50 MB).
-- Display: OpenSheetMusicDisplay renders the imported score in the browser; the browser build normalizes SATB clefs to treble for Soprano/Alto and bass for Tenor/Bass where the part/staff mapping is unambiguous.
+- Display: OpenSheetMusicDisplay renders the imported score in the browser. The browser build normalizes SATB clefs to treble for Soprano/Alto and bass for Tenor/Bass where the part/staff mapping is unambiguous.
 - Voice analysis: the browser parser reads MusicXML part, staff, voice ID, clef, pitch, rests, durations, ties, measures and tempo markings. It can split the common two-staff SATB layout into four independent voices.
 - MIDI: downloads the full ensemble as separate tracks or an individual named voice.
 - Preview: a lightweight synthesized preview runs locally through Web Audio API; the OSMD cursor follows the audio clock.
-- Video: browser-native recording combines the displayed score, moving cursor and synthesized audio. It exports MP4 when the browser supports MP4 recording, otherwise WebM. The browser tab must remain open and visible while the real-time recording runs.
-- Demo: use **Încarcă demo SATB** to test a two-staff score with Soprano/Alto in treble clef and Tenor/Bass in bass clef.
-- Not included yet: direct MuseScore `.mscz` import. The browser parser remains a first implementation and unusual MusicXML constructs need separate validation.
+- Choir video: each complete music system is shown as one readable frame, keeping the paired treble/bass staves together. The red guide follows the current notes within that system; the next system enters with a short crossfade. The video header identifies the system and measure range, and the footer shows selected voices. A player preview appears before download.
+- Video export: browser-native recording combines the score system, moving guide and synthesized audio. It exports MP4 when the browser supports MP4 recording, otherwise WebM. The browser tab must remain open and visible while the real-time recording runs.
+- Demo: use **Încarcă demo SATB** to test a two-staff score with Soprano/Alto in treble clef and Tenor/Bass in bass clef, across two systems. The automated browser test checks that the video follows both systems.
+- Not included yet: direct MuseScore `.mscz` import. The browser parser remains a first implementation; unusual notation constructs still need separate validation.
 
-GitHub Actions builds this static client. To publish it the first time, open **Repository → Settings → Pages**, choose **GitHub Actions** as the build and deployment source, and save. Subsequent pushes to `main` deploy automatically. The site address is `https://drfoxi14.github.io/midi-mp4/`.
-
-The browser parser is not a full replacement for the more complete music21 parser in the local Python application. It expects standard MusicXML partwise input; unusual multi-staff layouts, condensed notation, repeats/navigation signs, and uncommon MusicXML constructs still need separate validation.
+GitHub Actions builds this static client. The site address is `https://drfoxi14.github.io/midi-mp4/`. GitHub Pages uses static hosting only; there is no remote score-processing backend.
 
 ## Hosted web test
 
