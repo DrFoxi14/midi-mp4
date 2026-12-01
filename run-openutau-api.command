@@ -4,8 +4,8 @@ set -euo pipefail
 API_DIR="$(printenv MIDI_MP4_OPENUTAU_API_DIR || true)"
 if [[ -z "$API_DIR" ]]; then API_DIR="$HOME/openutau-api"; fi
 
-API_URL="$(printenv MIDI_MP4_OPENUTAU_API_URL || true)"
-if [[ -z "$API_URL" ]]; then API_URL="http://127.0.0.1:5040"; fi
+API_BIND_URL="$(printenv OPENUTAU_API_BIND_URL || true)"
+if [[ -z "$API_BIND_URL" ]]; then API_BIND_URL="http://127.0.0.1:5040"; fi
 
 REPO_URL="https://github.com/stuffed-cat/openutau-api.git"
 API_COMMIT="d495ce6287ce53523d7629258f9c052d9ba06656"
@@ -51,6 +51,6 @@ if [[ ! -f "$API_DIR/$PROJECT" ]]; then
 fi
 
 cd "$API_DIR"
-echo "Pornesc OpenUtau Core API pe $API_URL"
+echo "Pornesc OpenUtau Core API pe $API_BIND_URL"
 echo "Lasă această fereastră deschisă cât timp generezi vocile în MIDI-MP4."
-exec dotnet run --project "$PROJECT" --urls "$API_URL"
+exec dotnet run --project "$PROJECT" --urls "$API_BIND_URL"

@@ -32,9 +32,9 @@ The notation video uses Verovio/SVG for engraving and note geometry, Pillow for 
 
 ```bash
 if [ -d "$HOME/midi-mp4/.git" ]; then
-  git -C "$HOME/midi-mp4" switch feature/conductor-volume-mixer && git -C "$HOME/midi-mp4" pull --ff-only
+  git -C "$HOME/midi-mp4" switch feature/romanian-singing && git -C "$HOME/midi-mp4" pull --ff-only
 else
-  git clone --branch feature/conductor-volume-mixer https://github.com/DrFoxi14/midi-mp4.git "$HOME/midi-mp4"
+  git clone --branch feature/romanian-singing https://github.com/DrFoxi14/midi-mp4.git "$HOME/midi-mp4"
 fi
 cd "$HOME/midi-mp4" && chmod +x run-macos.command && ./run-macos.command
 ```
@@ -46,7 +46,7 @@ git -C "$HOME/midi-mp4" pull --ff-only
 cd "$HOME/midi-mp4" && ./run-macos.command
 ```
 
-This updates the source code without re-downloading the whole ZIP manually. Keep your score files and exports backed up separately. These commands follow the `feature/conductor-volume-mixer` development branch; it can change while features are being tested. If a pull cannot fast-forward, stop and inspect local changes rather than forcing the update.
+This updates the source code without re-downloading the whole ZIP manually. Keep your score files and exports backed up separately. These commands follow the `feature/romanian-singing` development branch; it can change while features are being tested. If a pull cannot fast-forward, stop and inspect local changes rather than forcing the update.
 
 If you already run a ZIP copy from `~/midi-mp4-download/midi-mp4-feature-romanian-singing`, this Git-based setup creates a separate copy in `~/midi-mp4`; it does not overwrite the ZIP copy.
 
@@ -127,6 +127,8 @@ Optional environment variables for the MIDI-MP4 process:
 
 ~~~bash
 export MIDI_MP4_OPENUTAU_API_URL="http://127.0.0.1:5040"
+# The launcher listens on loopback by default. Change only when needed:
+export OPENUTAU_API_BIND_URL="http://127.0.0.1:5040"
 # Only if the companion API has authentication enabled:
 export MIDI_MP4_OPENUTAU_API_KEY="your-local-api-key"
 # Remote hosts are rejected by default. Enable only when you explicitly accept
