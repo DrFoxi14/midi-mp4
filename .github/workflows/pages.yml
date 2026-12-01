@@ -37,6 +37,9 @@ jobs:
       - name: Install browser dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Check browser JavaScript syntax
+        run: node --check web/browser/app.js
+
       - name: Build static browser app
         run: |
           mkdir -p _site/assets _site/vendor
