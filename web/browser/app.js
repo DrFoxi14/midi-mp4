@@ -28,7 +28,8 @@ import JSZip from "jszip";
     videoRecorder: null,
     videoRecording: false,
     videoUrl: null,
-    videoSystemTrace: []
+    videoSystemTrace: [],
+    lastVoiceColorCounts: {}
   };
 
   function canonicalVoice(name) {
@@ -547,6 +548,68 @@ import JSZip from "jszip";
     };
   }
 
+  function applyVoiceFocus() {
+    if (!state.osmd || !state.score) return;
+    const graphic = osmdGraphicSheet();
+    const instruments = state.osmd.Sheet?.Instruments || [];
+    const voiceForStaffAndId = new Map();
+    const colors = {
+      Soprano: "#A63B50",
+      Alto: "#7652A1",
+      Tenor: "#345F9D",
+      Bass: "#28755B"
+    };
+
+    for (const [voice, meta] of Object.entries(state.score.voice_metadata || {})) {
+      const instrument = instruments[Number(meta.part_index)];
+      const staffIndexInPart = Math.max(0, Number(meta.staff || 1) - 1);
+      const staff = instrument?.Staves?.[staffIndexInPart];
+      const staffIndex = staff?.idInMusicSheet;
+      if (Number.isFinite(staffIndex) && meta.voice_id !== undefined) {
+        voiceForStaffAndId.set(String(staffIndex) + ":" + String(meta.voice_id), voice);
+      }
+    }
+
+    const selected = new Set(selectedVoices());
+    const muteUnselected = selected.size > 0 && selected.size < Object.keys(colors).length;
+    const counts = {};
+    for (const measure of (graphic?.MeasureList || []).flat()) {
+      if (!measure) continue;
+      const staffIndex = measure.ParentStaff?.idInMusicSheet;
+      if (!Number.isFinite(staffIndex)) continue;
+      for (const staffEntry of measure.staffEntries || []) {
+        for (const graphicalVoiceEntry of staffEntry.graphicalVoiceEntries || []) {
+          const sourceVoice = graphicalVoiceEntry.parentVoiceEntry?.ParentVoice;
+          const voiceId = sourceVoice?.VoiceId;
+          const voice = voiceForStaffAndId.get(String(staffIndex) + ":" + String(voiceId));
+          if (!voice) continue;
+          const color = selected.size === 0
+            ? "#24272B"
+            : selected.has(voice) ? colors[voice] : (muteUnselected ? "#B8BEC3" : colors[voice]);
+          for (const note of graphicalVoiceEntry.notes || []) {
+            if (typeof note.setColor !== "function") continue;
+            try {
+              note.setColor(color, {
+                applyToBeams: true,
+                applyToFlag: true,
+                applyToLyrics: true,
+                applyToModifiers: true,
+                applyToNoteheads: true,
+                applyToStem: true,
+                applyToTies: true
+              });
+              counts[voice] = (counts[voice] || 0) + 1;
+            } catch (error) {
+              console.warn("Could not color a score note", error);
+            }
+          }
+        }
+      }
+    }
+    state.lastVoiceColorCounts = counts;
+    return counts;
+  }
+
   function updateChoirCueUI(cue) {
     const lyric = $("lyric-now");
     const location = $("measure-now");
@@ -679,6 +742,7 @@ import JSZip from "jszip";
     await osmd.load(displayXml, state.score.title);
     osmd.render();
     state.osmd = osmd;
+    applyVoiceFocus();
     state.lastCursorQ = 0;
     try {
       if (osmd.cursor) {
@@ -1662,6 +1726,7 @@ import JSZip from "jszip";
       document.querySelectorAll("[data-voice-preset]").forEach((item) => {
         item.classList.toggle("preset-active", item === button);
       });
+      applyVoiceFocus();
       updateChoirCueUI(choirCueAtQuarter(0, selectedVoices()));
     });
   });
@@ -1675,6 +1740,7 @@ import JSZip from "jszip";
           || (button.dataset.voicePreset !== "all" && checked.length === 1 && checked[0] === button.dataset.voicePreset)
         );
       });
+      applyVoiceFocus();
       updateChoirCueUI(choirCueAtQuarter(0, selectedVoices()));
     });
   });
@@ -1712,6 +1778,7 @@ import JSZip from "jszip";
       lyricCount: (state.score?.notes || []).reduce((count, event) => count + (event.lyrics || []).filter((lyric) => lyric.text).length, 0),
       voices: state.score?.voices_found ?? [],
       selectedVoices: selectedVoices(),
+      voiceColorCounts: { ...state.lastVoiceColorCounts },
       audioContextState: state.audioContext?.state ?? "not-created",
       audioRms: audioRms(),
       activeAudioNodes: state.activeNodes.length,
