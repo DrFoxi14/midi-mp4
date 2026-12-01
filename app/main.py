@@ -655,7 +655,11 @@ def start_video_job(score_id: str, request: VideoExportRequest, background_tasks
     validated_volumes = _validate_voice_volumes(
         request.volume_by_voice, set(record.score.part_names)
     )
-    active_jobs = sum(1 for j in video_jobs.values() if j.get("status") in {"queued", "running"})
+    active_jobs = sum(
+        1 for collection in (video_jobs, voice_video_jobs)
+        for job in collection.values()
+        if job.get("status") in {"queued", "running"}
+    )
     if active_jobs >= 2:
         raise HTTPException(status_code=429, detail="Sunt deja două exporturi video în lucru. Așteaptă să se termine unul.")
     job_id = uuid.uuid4().hex
