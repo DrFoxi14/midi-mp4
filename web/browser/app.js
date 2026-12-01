@@ -25,7 +25,8 @@ import JSZip from "jszip";
     lastCursorQ: 0,
     captureDestination: null,
     videoRecorder: null,
-    videoRecording: false
+    videoRecording: false,
+    videoUrl: null
   };
 
   function canonicalVoice(name) {
@@ -569,7 +570,9 @@ import JSZip from "jszip";
       const label = document.createElement("span");
       label.textContent = voice;
       const detail = document.createElement("span");
-      detail.textContent = score.part_names[voice] + " · " + (counts[voice] || 0) + " note";
+      const clef = score.voice_metadata?.[voice]?.clef_sign;
+      const clefLabel = clef === "G" ? " · cheia Sol" : clef === "F" ? " · cheia Fa" : "";
+      detail.textContent = score.part_names[voice] + clefLabel + " · " + (counts[voice] || 0) + " note";
       row.append(label, detail);
       panel.append(row);
     }
@@ -857,6 +860,9 @@ import JSZip from "jszip";
     const status = $("video-status");
     const progress = $("video-progress");
     button.disabled = true;
+    $("preview-button").disabled = true;
+    $("new-score").disabled = true;
+    $("browse").disabled = true;
     button.textContent = "Se înregistrează…";
     $("video-download").hidden = true;
     progress.value = 0;
@@ -1019,7 +1025,10 @@ import JSZip from "jszip";
       if (canvasStream) canvasStream.getTracks().forEach((track) => track.stop());
       if (audioDestination) audioDestination.stream.getTracks().forEach((track) => track.stop());
       if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
-      button.disabled = false;
+      button.disabled = !state.score;
+      $("preview-button").disabled = !state.score;
+      $("new-score").disabled = false;
+      $("browse").disabled = false;
       button.textContent = "▶ Exportă video";
     }
   }
@@ -1037,6 +1046,7 @@ import JSZip from "jszip";
   }
 
   function reset() {
+    if (state.videoRecording) return;
     stopPlayback();
     state.score = null;
     state.osmd?.clear?.();
