@@ -29,3 +29,11 @@
 .choir-cue-lyric strong{display:block;color:#f2f4f6;font-size:clamp(17px,2.1vw,24px);font-weight:680;line-height:1.25;overflow-wrap:anywhere}
 .choir-cue-lyric strong.lyric-empty{color:#7f8794;font-size:14px;font-weight:500}
 @media(max-width:700px){.choir-cue{grid-template-columns:1fr;gap:8px}.choir-cue-label,.choir-cue-lyric{padding:11px 13px}.choir-cue-lyric strong{font-size:18px}}
+
+
+.voice-presets{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:12px}
+.voice-presets>span{font-size:10px;color:var(--muted);margin-right:3px}
+.voice-preset{border:1px solid #39404b;background:#20242c;color:#cfd3dc;padding:7px 10px;border-radius:8px;font:inherit;font-size:10px;font-weight:650;cursor:pointer}
+.voice-preset:hover{border-color:#95e4bd;color:#f4f7f6}
+.voice-preset.preset-active{background:#1d382b;border-color:#548d6e;color:#b9f1d0}
+@media(max-width:700px){.voice-presets{gap:6px}.voice-preset{padding:7px 8px;font-size:9px}}
