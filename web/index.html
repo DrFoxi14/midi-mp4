@@ -118,6 +118,12 @@
       <div class="video-export-actions"><button id="export-video" class="button button-primary" type="button" disabled>▶ Randează video</button><progress id="video-progress" max="100" value="0"></progress></div>
       <p id="video-status" class="video-status" aria-live="polite">Verific dependențele locale de randare…</p>
       <a id="video-download" class="video-download" hidden>↓ Descarcă video-ul generat</a>
+      <div class="voice-video-pack pack-export">
+        <div><strong>Generează câte un video pentru fiecare voce</strong><p>Un singur ZIP cu câte un MP4 separat pentru Soprano, Alto, Tenor și Bass (sau toate partidele detectate). Fiecare clip arată partitura vocii respective și redă doar acea voce. WAV-urile cântate importate sunt folosite; fără WAV, se aude synth instrumental.</p></div>
+        <label><span>Formatul videoclipurilor</span><select id="voice-video-format"><option value="mp4">MP4</option><option value="mov">MOV</option></select></label>
+        <button id="export-voice-videos" class="button button-primary" type="button" disabled>↓ Generează toate videoclipurile pe voci</button>
+        <p id="voice-video-pack-status" class="video-status" aria-live="polite">Importă partitura și confirmă rearanjarea gravurii pentru a activa exportul.</p>
+      </div>
       <p class="video-disclaimer">Randarea video folosește Verovio pentru gravura digitală; aspectul poate diferi de pagina originală MuseScore. Pentru export sunt necesare dependențele video locale și FFmpeg. Nu se folosește cloud.</p>
       <div class="pack-export">
         <div><strong>Pachet complet pentru repetiție</strong><p>Un ZIP cu MusicXML, MIDI și WAV pentru SATB și fiecare voce, pagini offline pentru cântăreți, adnotări și raportul de verificare.</p></div>
