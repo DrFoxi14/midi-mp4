@@ -313,9 +313,6 @@ def _build_voice_video_pack(
     stem_by_voice = {
         item["voice"]: item for item in stem_inventory.get("voices", [])
     }
-    safe_title = "".join(
-        ch for ch in score.title if ch.isalnum() or ch in " -_"
-    ).strip()[:60] or "partitura"
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     work_dir = archive_path.parent / (".voice-videos-" + uuid.uuid4().hex)
     work_dir.mkdir(parents=False, exist_ok=False)
