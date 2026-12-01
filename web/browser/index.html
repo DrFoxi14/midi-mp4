@@ -8,7 +8,7 @@
   <title>MIDI-MP4 — Browser Studio</title>
   <link rel="stylesheet" href="./assets/styles.css">
   <script src="./vendor/osmd.js" defer></script>
-  <script src="./assets/app.js?v=20261201-choir-system" defer></script>
+  <script src="./assets/app.js?v=20261201-choir-lyrics-beat" defer></script>
 </head>
 <body>
 <header class="topbar">
@@ -68,6 +68,16 @@
         </div>
       </div>
       <div class="progress-line"><progress id="playback-progress" max="100" value="0"></progress><span id="playback-time">00:00 / 00:00</span></div>
+      <div class="choir-cue" aria-live="polite">
+        <div class="choir-cue-label">
+          <span class="eyebrow">INDICAȚII PENTRU COR</span>
+          <strong id="measure-now">Măsura — · Bătaia —</strong>
+        </div>
+        <div class="choir-cue-lyric">
+          <span>TEXT CURENT</span>
+          <strong id="lyric-now" class="lyric-empty">Importă o partitură cu versuri</strong>
+        </div>
+      </div>
       <div class="control-grid">
         <label class="control-block">
           <span>Tempo de referință</span>
