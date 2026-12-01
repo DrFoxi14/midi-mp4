@@ -86,6 +86,75 @@ try:
         if displayed != expected_displayed:
             failures.append("Per-voice mixer labels did not follow their sliders: " + repr(displayed))
 
+        mixer_pans = {"Soprano": -65, "Alto": -20, "Tenor": 25, "Bass": 70}
+        for voice, value in mixer_pans.items():
+            page.locator(f'[data-voice-pan="{voice}"]').evaluate(
+                "(input, nextValue) => { input.value = String(nextValue); input.dispatchEvent(new Event('input', {bubbles: true})); }",
+                value,
+            )
+        pan_display = page.evaluate("""() => Object.fromEntries(
+            [...document.querySelectorAll('[data-voice-pan]')].map((input) => [
+                input.dataset.voicePan, input.closest('.mixer-channel')?.querySelector('[data-voice-pan-output]')?.textContent
+            ])
+        )""")
+        expected_pan_display = {
+            "Soprano": "Stânga 65", "Alto": "Stânga 20",
+            "Tenor": "Dreapta 25", "Bass": "Dreapta 70"
+        }
+        if pan_display != expected_pan_display:
+            failures.append("Stereo pan labels did not follow their sliders: " + repr(pan_display))
+
+        # Reload the same MusicXML and verify its mix is restored from local storage.
+        page.reload(wait_until="networkidle")
+        page.locator("#load-demo").click()
+        page.wait_for_function(
+            """() => {
+              const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
+              return d?.scoreLoaded && d.mixStorageKey
+                && d.voiceLevels?.Soprano === 65 && d.voiceLevels?.Alto === 82
+                && d.voiceLevels?.Tenor === 120 && d.voiceLevels?.Bass === 0
+                && d.voicePans?.Soprano === -65 && d.voicePans?.Alto === -20
+                && d.voicePans?.Tenor === 25 && d.voicePans?.Bass === 70;
+            }""",
+            timeout=10_000,
+        )
+        restored = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+        if not (restored.get("mixStorageStatus", "").startswith("Mixul salvat")):
+            failures.append("Saved mix was not restored with an explicit status: " + repr(restored))
+
+        # A second score with different MusicXML must get neutral defaults.
+        original_xml = (ROOT / "demo-satb.musicxml").read_text(encoding="utf-8")
+        alternate_xml = original_xml.replace("Test cor SATB — două sisteme", "Partitură alternativă pentru test")
+        alternate_path = ROOT / "mixer-alt-demo.musicxml"
+        alternate_path.write_text(alternate_xml, encoding="utf-8")
+        try:
+            page.locator("#file-input").set_input_files(str(alternate_path))
+            page.wait_for_function(
+                """() => {
+                  const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
+                  return d?.scoreLoaded && d.mixStorageKey && d.mixStorageStatus?.startsWith("Mix nou");
+                }""",
+                timeout=10_000,
+            )
+            alternate = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+            if alternate.get("voiceLevels") != {voice: 100 for voice in ["Soprano", "Alto", "Tenor", "Bass"]}:
+                failures.append("A different score inherited the prior score's volume settings: " + repr(alternate))
+            if alternate.get("voicePans") != {voice: 0 for voice in ["Soprano", "Alto", "Tenor", "Bass"]}:
+                failures.append("A different score inherited the prior score's pan settings: " + repr(alternate))
+        finally:
+            alternate_path.unlink(missing_ok=True)
+
+        # Re-import the original demo; its distinct saved mix must return.
+        page.locator("#load-demo").click()
+        page.wait_for_function(
+            """() => {
+              const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
+              return d?.scoreLoaded && d.voiceLevels?.Soprano === 65
+                && d.voicePans?.Soprano === -65 && d.voicePans?.Bass === 70;
+            }""",
+            timeout=10_000,
+        )
+
         page.locator("#metronome-enabled").check()
         page.locator("#preview-button").click()
         metronome_ticks = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().metronomeTickCount")
@@ -128,6 +197,10 @@ try:
             failures.append("Preview did not expose the selected SATB mixer levels: " + repr(mixer_diagnostics))
         if mixer_diagnostics.get("voiceGainNodeCount") != 4:
             failures.append("Preview did not route audio through four independent voice gains: " + repr(mixer_diagnostics))
+        if mixer_diagnostics.get("voicePannerNodeCount") != 4:
+            failures.append("Preview did not route audio through four independent stereo panners: " + repr(mixer_diagnostics))
+        if mixer_diagnostics.get("voicePans") != mixer_pans:
+            failures.append("Preview did not preserve the current independent stereo positions: " + repr(mixer_diagnostics))
         if any(mixer_diagnostics.get("scheduledVoiceCounts", {}).get(voice, 0) <= 0 for voice in mixer_values):
             failures.append("Not all four choir voices were scheduled through the mixer: " + repr(mixer_diagnostics))
 
@@ -138,6 +211,12 @@ try:
         live_mix = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
         if live_mix.get("appliedVoiceLevels", {}).get("Bass") != 55:
             failures.append("Live fader movement did not update the active Bass channel: " + repr(live_mix))
+        page.locator('[data-voice-pan="Bass"]').evaluate(
+            "(input) => { input.value = '-35'; input.dispatchEvent(new Event('input', {bubbles: true})); }"
+        )
+        live_pan = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()")
+        if live_pan.get("appliedVoicePans", {}).get("Bass") != -35:
+            failures.append("Live stereo pan change did not update the active Bass channel: " + repr(live_pan))
 
         page.locator("#pause-button").click()
         page.locator("#export-video").click()
@@ -175,6 +254,15 @@ try:
         reset_levels = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().voiceLevels")
         if reset_levels != {voice: 100 for voice in ["Soprano", "Alto", "Tenor", "Bass"]}:
             failures.append("Reset mixer did not restore all channels to 100%: " + repr(reset_levels))
+        reset_pans = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().voicePans")
+        if reset_pans != {voice: 0 for voice in ["Soprano", "Alto", "Tenor", "Bass"]}:
+            failures.append("Reset mixer did not center all stereo channels: " + repr(reset_pans))
+        saved_reset = page.evaluate("""() => {
+            const d = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
+            return d?.mixStorageKey ? localStorage.getItem('midi-mp4:voice-mix:v2:' + d.mixStorageKey) : null;
+        }""")
+        if not saved_reset:
+            failures.append("Reset mixer state was not saved for this score.")
 
         if page_errors:
             failures.append("Browser page errors: " + "; ".join(page_errors))
@@ -191,4 +279,4 @@ if failures:
         print(" - " + failure)
     raise SystemExit(1)
 
-print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, all four/solo presets worked, the four independent mixer channels routed preview/video audio and updated live, lyric/beat cues updated, Web Audio was non-silent, and the video followed both systems.")
+print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, all four/solo presets worked, independent SATB volume and stereo pan routed preview/video audio, per-score mixes survived reload without leaking between scores, live faders updated and reset, lyric/beat cues updated, Web Audio was non-silent, and the video followed both systems.")
