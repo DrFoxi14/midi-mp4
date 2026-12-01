@@ -10,7 +10,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from datetime import datetime, timezone
 from music21 import chord as m21chord, converter as m21converter, note as m21note, pitch as m21pitch
 from app.core import ScoreData, make_midi_bytes, parse_score, render_preview_wav, find_musescore, piano_backend_info, set_runtime_soundfont
@@ -30,7 +30,7 @@ DATA_ROOT = Path(os.environ.get("MIDI_MP4_DATA_DIR", str(Path.home() / ".local" 
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_SOUNDFONT_BYTES = 512 * 1024 * 1024
-DIRECT_EXTENSIONS = {".musicxml", ".xml", ".mxl", ".mscz"}
+DIRECT_EXTENSIONS = {".musicxml", ".xml", ".mxl", ".mscz", ".mid", ".midi"}
 OMR_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 ALLOWED_EXTENSIONS = DIRECT_EXTENSIONS | OMR_EXTENSIONS
 
@@ -42,6 +42,7 @@ class ScoreRecord:
 
 scores: dict[str, ScoreRecord] = {}
 video_jobs: dict[str, dict] = {}
+voice_video_jobs: dict[str, dict] = {}
 app = FastAPI(title="MIDI-MP4 Local", version="0.1.0",
               description="Local-only SATB score analysis and MIDI generation.",
               docs_url="/api/docs", redoc_url=None)
@@ -280,6 +281,189 @@ def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution:
     finally:
         shutil.rmtree(build_dir, ignore_errors=True)
 
+
+def _build_voice_video_pack(
+    record: ScoreRecord,
+    archive_path: Path,
+    reference_bpm: float,
+    resolution: str,
+    video_format: str,
+    volume_by_voice: dict[str, int],
+    progress: Callable[[float, str], None] | None = None,
+) -> Path:
+    """Render one isolated-voice score video per detected part and bundle them."""
+    if not 30 <= float(reference_bpm) <= 240:
+        raise ValueError("Tempo-ul trebuie să fie între 30 și 240 BPM.")
+    if resolution not in {"1080p", "4k"}:
+        raise ValueError("Rezoluție video invalidă.")
+    if video_format not in {"mp4", "mov"}:
+        raise ValueError("Format video invalid.")
+
+    score = record.score
+    voices = [
+        voice for voice in (score.voice_order or list(score.part_names))
+        if voice in score.part_names
+    ]
+    if not voices:
+        raise ValueError("Partitura nu conține voci care pot fi exportate.")
+    score_path = Path(score.musicxml_path)
+    if not score_path.is_file() or score_path.stat().st_size == 0:
+        raise ValueError("MusicXML-ul normalizat nu mai există. Reimportă partitura.")
+
+    stems_dir = record.directory / "vocal-stems"
+    stem_inventory = list_vocal_stems(stems_dir, voices)
+    stem_by_voice = {
+        item["voice"]: item for item in stem_inventory.get("voices", [])
+    }
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = archive_path.parent / (".voice-videos-" + uuid.uuid4().hex)
+    work_dir.mkdir(parents=False, exist_ok=False)
+
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "title": score.title,
+        "source_name": record.original_name,
+        "reference_bpm": float(reference_bpm),
+        "resolution": resolution,
+        "format": video_format,
+        "videos": [],
+        "audio_source_legend": {
+            "imported_singing_wav": "Voce cântată importată din OpenUtau/DiffSinger sau alt renderer vocal.",
+            "instrumental_synth_fallback": "Nu există un WAV cântat valid pentru această voce; audio-ul folosește synth-ul instrumental local.",
+        },
+        "privacy": "Generated locally. Score files and vocal WAVs are not uploaded to a cloud service.",
+    }
+
+    try:
+        with zipfile.ZipFile(
+            archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as archive:
+            for index, voice in enumerate(voices, start=1):
+                key = f"{index:02d}-{voice_slug(voice)}"
+                output_path = work_dir / f"{key}.{video_format}"
+                stem = stem_by_voice.get(voice, {})
+                audio_source = (
+                    "imported_singing_wav"
+                    if stem.get("usable")
+                    else "instrumental_synth_fallback"
+                )
+
+                def update_voice_progress(value: float, message: str) -> None:
+                    if progress:
+                        overall = ((index - 1) + max(0.0, min(1.0, float(value)))) / len(voices)
+                        progress(overall, f"{voice}: {message}")
+
+                if progress:
+                    progress((index - 1) / len(voices), f"Pregătesc video pentru {voice}.")
+                result = render_score_video(
+                    score,
+                    score_path,
+                    output_path,
+                    reference_bpm=reference_bpm,
+                    resolution=resolution,
+                    voice=voice,
+                    audio_mode="isolated",
+                    progress=update_voice_progress if progress else None,
+                    volume_by_voice=volume_by_voice,
+                    vocal_stems_dir=stems_dir,
+                )
+                member_name = f"video/{key}.{video_format}"
+                archive.write(output_path, member_name)
+                manifest["videos"].append({
+                    "voice": voice,
+                    "file": member_name,
+                    "audio_source": audio_source,
+                    "audio_source_filename": stem.get("filename") if audio_source == "imported_singing_wav" else None,
+                    "duration_seconds": result.get("duration_seconds"),
+                    "bytes": result.get("bytes"),
+                    "renderer": result.get("renderer"),
+                })
+                if progress:
+                    progress(index / len(voices), f"Video pentru {voice} gata.")
+
+            archive.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2),
+            )
+            archive.writestr(
+                "README.txt",
+                "\n".join([
+                    f"VIDEO-URI SEPARATE PE VOCI — {score.title}",
+                    f"Tempo: {float(reference_bpm):g} BPM",
+                    f"Rezoluție: {resolution}",
+                    "",
+                    "Fiecare clip arată partitura unei singure voci și redă numai acea voce.",
+                    "Dacă există un WAV cântat importat și valid, acesta este folosit.",
+                    "Dacă nu există un WAV cântat pentru voce, audio-ul este synth instrumental, nu voce umană.",
+                    "Verifică manifest.json pentru sursa audio folosită de fiecare videoclip.",
+                    "Fișierele au fost generate local.",
+                ]),
+            )
+        return archive_path
+    except Exception:
+        archive_path.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+
+def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any]) -> None:
+    job = voice_video_jobs.get(job_id)
+    if not job:
+        return
+    job.update({
+        "status": "running",
+        "progress": 0.01,
+        "message": "Pregătesc exportul separat pe voci.",
+    })
+    try:
+        record = get_score(score_id)
+        exports_dir = record.directory / "exports"
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        safe_title = "".join(
+            ch for ch in record.score.title if ch.isalnum() or ch in " -_"
+        ).strip().replace(" ", "_")[:80] or "partitura"
+        filename = f"{safe_title}-voice-videos-{job_id[:8]}.zip"
+        output_path = exports_dir / filename
+
+        def update_progress(value: float, message: str) -> None:
+            job["progress"] = max(0.0, min(1.0, float(value)))
+            job["message"] = message
+
+        _build_voice_video_pack(
+            record,
+            output_path,
+            options["reference_bpm"],
+            options["resolution"],
+            options["format"],
+            options["volume_by_voice"],
+            progress=update_progress,
+        )
+        job.update({
+            "status": "completed",
+            "progress": 1.0,
+            "message": "Toate videoclipurile pe voci sunt gata.",
+            "path": str(output_path),
+            "filename": filename,
+        })
+    except (VideoExportError, ValueError) as exc:
+        job.update({
+            "status": "failed",
+            "progress": 1.0,
+            "message": str(exc),
+            "error": str(exc),
+        })
+    except Exception as exc:
+        message = "Generarea videoclipurilor pe voci a eșuat din cauza unei erori interne."
+        job.update({
+            "status": "failed",
+            "progress": 1.0,
+            "message": message,
+            "error": str(exc)[:1000],
+        })
+
+
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
@@ -459,7 +643,11 @@ def start_video_job(score_id: str, request: VideoExportRequest, background_tasks
     validated_volumes = _validate_voice_volumes(
         request.volume_by_voice, set(record.score.part_names)
     )
-    active_jobs = sum(1 for j in video_jobs.values() if j.get("status") in {"queued", "running"})
+    active_jobs = sum(
+        1 for collection in (video_jobs, voice_video_jobs)
+        for job in collection.values()
+        if job.get("status") in {"queued", "running"}
+    )
     if active_jobs >= 2:
         raise HTTPException(status_code=429, detail="Sunt deja două exporturi video în lucru. Așteaptă să se termine unul.")
     job_id = uuid.uuid4().hex
@@ -506,7 +694,7 @@ async def upload_score(file: UploadFile = File(...)) -> dict:
     original_name = Path(file.filename or "score.musicxml").name
     ext = Path(original_name).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="Format nesuportat. Folosește MusicXML/MXL/MSCZ sau PDF/imagine dacă OMR-SATB este configurat local.")
+        raise HTTPException(status_code=415, detail="Format nesuportat. Folosește MSCZ, MusicXML, MXL, MIDI (.mid/.midi) sau PDF/imagine dacă OMR-SATB este configurat local.")
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Fișierul încărcat este gol.")
@@ -643,7 +831,8 @@ def delete_saved_library_score(score_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Partitura nu există în biblioteca locală.")
     if any(
         job.get("score_id") == score_id and job.get("status") in {"queued", "running"}
-        for job in video_jobs.values()
+        for collection in (video_jobs, voice_video_jobs)
+        for job in collection.values()
     ):
         raise HTTPException(status_code=409, detail="Partitura are un export video în curs. Așteaptă să se termine.")
     scores.pop(score_id, None)
@@ -979,6 +1168,91 @@ async def create_rehearsal_pack(score_id: str, request: RehearsalPackRequest) ->
         ) from exc
     return FileResponse(output, media_type="application/zip", filename=output.name)
 
+
+
+class VoiceVideoPackRequest(BaseModel):
+    reference_bpm: float = Field(default=100, ge=30, le=240)
+    resolution: Literal["1080p", "4k"] = "1080p"
+    format: Literal["mp4", "mov"] = "mp4"
+    accept_reflowed_engraving: bool = False
+    volume_by_voice: dict[str, int] = Field(default_factory=dict)
+
+
+@app.post("/api/scores/{score_id}/voice-video-pack", status_code=202)
+def create_voice_video_pack(
+    score_id: str,
+    request: VoiceVideoPackRequest,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    record = get_score(score_id)
+    if not request.accept_reflowed_engraving:
+        raise HTTPException(
+            status_code=422,
+            detail="Confirmă explicit rearanjarea gravurii partiturii înainte de exportul video.",
+        )
+    volumes = _validate_voice_volumes(
+        request.volume_by_voice, set(record.score.part_names)
+    )
+    active_jobs = sum(
+        1 for collection in (video_jobs, voice_video_jobs)
+        for job in collection.values()
+        if job.get("status") in {"queued", "running"}
+    )
+    if active_jobs >= 2:
+        raise HTTPException(
+            status_code=429,
+            detail="Sunt deja două randări video în lucru. Așteaptă să se termine una.",
+        )
+    job_id = uuid.uuid4().hex
+    options = request.model_dump()
+    options["volume_by_voice"] = volumes
+    voice_video_jobs[job_id] = {
+        "job_id": job_id,
+        "score_id": score_id,
+        "status": "queued",
+        "progress": 0.0,
+        "message": "În coada de randare.",
+        "filename": None,
+    }
+    background_tasks.add_task(_run_voice_video_pack_job, job_id, score_id, options)
+    return {
+        "job_id": job_id,
+        "status": "queued",
+        "status_url": f"/api/voice-video-jobs/{job_id}",
+    }
+
+
+@app.get("/api/voice-video-jobs/{job_id}")
+def voice_video_job_status(job_id: str) -> dict:
+    job = voice_video_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Jobul video pe voci nu există în sesiunea curentă.")
+    result = {
+        key: value for key, value in job.items()
+        if key not in {"path", "error"}
+    }
+    if job.get("status") == "completed":
+        result["download_url"] = f"/api/voice-video-jobs/{job_id}/download"
+    if job.get("status") == "failed":
+        result["error"] = job.get("error", job.get("message", "Exportul video pe voci a eșuat."))
+    return result
+
+
+@app.get("/api/voice-video-jobs/{job_id}/download")
+def download_voice_video_job(job_id: str) -> FileResponse:
+    job = voice_video_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Jobul video pe voci nu există în sesiunea curentă.")
+    if job.get("status") != "completed" or not job.get("path"):
+        raise HTTPException(status_code=409, detail="Pachetul video pe voci nu este gata.")
+    path = Path(job["path"])
+    if not path.is_file():
+        raise HTTPException(status_code=410, detail="Pachetul video nu mai există în biblioteca locală.")
+    return FileResponse(
+        path,
+        filename=job.get("filename", path.name),
+        media_type="application/zip",
+    )
 
 class AudioExportError(RuntimeError):
     """A user-correctable local audio-export error."""
@@ -1668,7 +1942,11 @@ async def video_mix_preview_wav(
 @app.delete("/api/scores/{score_id}")
 def delete_score(score_id: str) -> dict:
     record = get_score(score_id)
-    if any(j.get("score_id") == score_id and j.get("status") in {"queued", "running"} for j in video_jobs.values()):
+    if any(
+        j.get("score_id") == score_id and j.get("status") in {"queued", "running"}
+        for collection in (video_jobs, voice_video_jobs)
+        for j in collection.values()
+    ):
         raise HTTPException(status_code=409, detail="Partitura are un export video în curs. Așteaptă să se termine.")
     scores.pop(score_id, None)
     shutil.rmtree(record.directory, ignore_errors=True)

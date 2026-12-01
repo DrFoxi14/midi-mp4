@@ -101,7 +101,7 @@ def canonical_voice(name: str) -> str | None:
 
 
 def _prepare_musicxml(source: Path, work_dir: Path) -> Path:
-    """Convert .mscz locally with MuseScore; preserve MusicXML as the browser source."""
+    """Prepare a source score; convert MSCZ via MuseScore and MIDI via music21."""
     suffix = source.suffix.lower()
     if suffix == ".mscz":
         binary = find_musescore()
@@ -132,8 +132,11 @@ def _prepare_musicxml(source: Path, work_dir: Path) -> Path:
                 + (detail or "Verifică versiunea MuseScore și încearcă exportul MusicXML din aplicația grafică.")
             )
         return target
-    if suffix not in {".musicxml", ".xml", ".mxl"}:
-        raise ValueError("Format nesuportat. Folosește .musicxml, .xml, .mxl sau .mscz.")
+    if suffix not in {".musicxml", ".xml", ".mxl", ".mid", ".midi"}:
+        raise ValueError("Format nesuportat. Folosește .mscz, .musicxml, .xml, .mxl, .mid sau .midi.")
+    # music21 imports MIDI directly and the normal parser below converts it to a
+    # normalized MusicXML file for score display and video engraving. MIDI does
+    # not guarantee lyrics, notation layout, or separate SATB tracks.
     return source
 
 
@@ -171,7 +174,7 @@ def parse_score(source: Path, work_dir: Path) -> ScoreData:
     try:
         parsed = converter.parse(str(xml_path), forceSource=True)
     except Exception as exc:
-        raise ValueError(f"Partitura nu poate fi citită ca MusicXML: {exc}") from exc
+        raise ValueError(f"Partitura nu poate fi citită ca MusicXML sau MIDI: {exc}") from exc
     if not isinstance(parsed, stream.Score):
         parsed = stream.Score(parsed)
 
