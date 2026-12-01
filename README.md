@@ -53,7 +53,7 @@ The launcher does not install Homebrew, FFmpeg, or MuseScore automatically. With
 
 The web interface now guides the user through four stages:
 
-1. **Import the score** (MusicXML, MXL or MSCZ; PDF/image only when OMR-SATB is configured).
+1. **Import the score** (MSCZ, MusicXML, MXL, MIDI `.mid`/`.midi`; PDF/image only when OMR-SATB is configured). MIDI imports can lack lyrics and engraved notation layout.
 2. **Check and mix**: inspect the score, set tempo, listen to the preview and adjust each part's fader. The fader value is a linear user level: 0% mutes a part, 50% halves its level, and 100% is the normal level.
 3. **Optional real vocal stems**: import rendered WAV stems from OpenUtau/DiffSinger. Parts without an imported stem use the local synthesized fallback.
 4. **Preview and export video**: choose a lead voice and either *selected voice only* or *lead + accompaniment*. When a single voice is selected, changing the voice no longer resets the accompaniment mode. Use **Listen to the video mix** before rendering: it generates the same local audio route and fader settings as the video export, so the mix can be checked before spending time on a render. The **Generate all videos per voice** action creates one ZIP with one isolated-part MP4/MOV for each detected voice. Each video uses an imported singing WAV when available; the ZIP manifest clearly identifies when a part had to fall back to the instrumental synth.
@@ -113,7 +113,7 @@ The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note 
 
 ## Implemented
 
-- Import MusicXML `.musicxml`, `.xml`, compressed MusicXML `.mxl`, and MuseScore `.mscz` using the local MuseScore CLI for conversion. When OMR-SATB is configured locally, also import PDF scans and image files through its PDF/photo-to-MusicXML pipeline.
+- Import MusicXML `.musicxml`, `.xml`, compressed MusicXML `.mxl`, MIDI `.mid`/`.midi`, and MuseScore `.mscz` using the local MuseScore CLI for conversion. When OMR-SATB is configured locally, also import PDF scans and image files through its PDF/photo-to-MusicXML pipeline.
 - Parse notes, rests, durations, pitches, ties, measures and tempo-mark positions with music21.
 - Record original part order and apply SATB-name detection with an order-based fallback for common four-part exports.
 - Generate multitrack MIDI with independent Soprano, Alto, Tenor and Bass tracks; download the full file or individual voice files.
@@ -136,6 +136,7 @@ The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note 
 
 ## Known limitations
 
+- MIDI input carries note/timing events, not a guaranteed readable score or lyric line. Lyrics can only be sung when they are present in the imported score or vocal render.
 - **Video engraving is produced by Verovio.** It may look different from the original MuseScore page layout; exact layout preservation has not been claimed.
 - The current preview is an offline synthesized timbre, not a bundled sampled grand piano or a human-vocal synthesizer. Neural singing uses the explicit OpenUtau/DiffSinger handoff: no vocal model/voicebank is bundled and neural rendering happens externally before WAV stems are re-imported. MP3 export requires local FFmpeg with `libmp3lame`; WAV does not. In accompaniment mode the selected part is emphasized.
 - PDF/photo recognition is optional and depends on a correctly configured OMR-SATB installation. Its uncertainty report is advisory, not proof that every note was read correctly.
