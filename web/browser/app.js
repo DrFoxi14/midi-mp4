@@ -980,6 +980,53 @@ import JSZip from "jszip";
     }
   }
 
+  function scheduleMetronomeClick(context, startAt, accented) {
+    const bus = ensureAudioBus(context);
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const onset = Math.max(context.currentTime + 0.008, startAt);
+    const peak = accented ? 0.17 : 0.095;
+    const finish = onset + (accented ? 0.085 : 0.06);
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(accented ? 1480 : 1050, onset);
+    gain.gain.setValueAtTime(0.0001, onset);
+    gain.gain.exponentialRampToValueAtTime(peak, onset + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, finish);
+    oscillator.connect(gain);
+    gain.connect(bus.input);
+    oscillator.start(onset);
+    oscillator.stop(finish + 0.01);
+    state.activeNodes.push(oscillator, gain);
+  }
+
+  function scheduleMetronome(context, origin, tempos) {
+    if (!$("metronome-enabled")?.checked || !state.score) return 0;
+    const measures = state.score.measures || [];
+    const sequence = measures.length ? measures : [{
+      start_q: 0,
+      end_q: state.score.total_quarters,
+      numerator: 4,
+      denominator: 4
+    }];
+    let ticks = 0;
+    for (const measure of sequence) {
+      const start = Number(measure.start_q) || 0;
+      const end = Number(measure.end_q) || start;
+      const numerator = Math.max(1, Number(measure.numerator) || 4);
+      const denominator = Math.max(1, Number(measure.denominator) || 4);
+      const beatLength = denominator === 8 && numerator >= 6 && numerator % 3 === 0
+        ? 3 * 4 / denominator
+        : 4 / denominator;
+      if (!(beatLength > 0) || !(end > start)) continue;
+      for (let q = start, beat = 0; q < end - 1e-4; q += beatLength, beat++) {
+        const at = origin + secondsAtQuarter(q, tempos);
+        scheduleMetronomeClick(context, at, beat === 0);
+        ticks++;
+      }
+    }
+    return ticks;
+  }
+
   async function playPreview() {
     if (!state.score) return;
     const voices = selectedVoices();
@@ -1021,6 +1068,7 @@ import JSZip from "jszip";
       const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
       scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
     }
+    const metronomeTicks = scheduleMetronome(context, origin, tempos);
 
     state.playbackStart = origin;
     state.playbackDuration = total;
@@ -1057,7 +1105,8 @@ import JSZip from "jszip";
       state.animationFrame = requestAnimationFrame(update);
     };
     state.animationFrame = requestAnimationFrame(update);
-    $("piano-status").textContent = "Audio activ · " + selectedEvents.length + " note · " + voices.join(", ");
+    $("piano-status").textContent = "Audio activ · " + selectedEvents.length + " note · " + voices.join(", ")
+      + (metronomeTicks ? " · metronom " + metronomeTicks + " bătăi" : "");
   }
 
 
@@ -1576,8 +1625,10 @@ import JSZip from "jszip";
         const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
         scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
       }
+      const metronomeTicks = scheduleMetronome(context, origin, tempos);
 
-      status.textContent = "Înregistrez partitura pentru cor · " + shots.length + " sisteme · " + recorder.mimeType + ".";
+      status.textContent = "Înregistrez partitura pentru cor · " + shots.length + " sisteme"
+        + (metronomeTicks ? " · metronom inclus" : "") + " · " + recorder.mimeType + ".";
       await new Promise((resolve) => {
         const frame = () => {
           const elapsed = Math.max(0, context.currentTime - origin);
@@ -1779,6 +1830,7 @@ import JSZip from "jszip";
       voices: state.score?.voices_found ?? [],
       selectedVoices: selectedVoices(),
       voiceColorCounts: { ...state.lastVoiceColorCounts },
+      metronomeEnabled: Boolean($("metronome-enabled")?.checked),
       audioContextState: state.audioContext?.state ?? "not-created",
       audioRms: audioRms(),
       activeAudioNodes: state.activeNodes.length,
