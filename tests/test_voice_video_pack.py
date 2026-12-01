@@ -47,6 +47,7 @@ def test_voice_video_pack_renders_one_isolated_video_per_voice(tmp_path, monkeyp
         }
 
     monkeypatch.setattr(main_module, "render_score_video", fake_render)
+    client = TestClient(main_module.app)
     response = client.post(
         f"/api/scores/{score_id}/voice-video-pack",
         json={
@@ -103,7 +104,7 @@ def _valid_wav_bytes() -> bytes:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(22050)
-        wav.writeframes(b"\\x00\\x00" * 22050)
+        wav.writeframes(b"\x00\x00" * 22050)
     return output.getvalue()
 
 def test_voice_video_pack_marks_imported_singing_wav_per_voice(tmp_path, monkeypatch):
