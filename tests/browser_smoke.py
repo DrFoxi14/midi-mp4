@@ -71,6 +71,7 @@ try:
         if not color_counts or any(color_counts.get(voice, 0) < 4 for voice in ["Soprano", "Alto", "Tenor", "Bass"]):
             failures.append("Score notes were not color-mapped for all SATB voices: " + repr(color_counts))
 
+        page.locator("#metronome-enabled").check()
         page.locator("#preview-button").click()
         try:
             page.wait_for_function(
