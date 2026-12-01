@@ -124,7 +124,16 @@ class OpenUtauAPIClient:
                     if singer_id:
                         singers.append({"id": str(singer_id), "name": str(name or singer_id)})
                 renderer_response = client.get(RENDERERS_ENDPOINT, params={"singerType": "DiffSinger"})
-                renderer_available = renderer_response.is_success
+                renderer_available = False
+                if renderer_response.is_success:
+                    try:
+                        renderer_payload = renderer_response.json()
+                    except ValueError:
+                        renderer_payload = []
+                    renderer_available = (
+                        isinstance(renderer_payload, list)
+                        and any(str(item).strip().upper() == "DIFFSINGER" for item in renderer_payload)
+                    )
                 return {
                     "configured": True,
                     "reachable": True,

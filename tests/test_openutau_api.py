@@ -55,6 +55,22 @@ def test_status_discovers_diffsinger_singers_and_renderer():
     assert result["singers"][0] == {"id": "female-ro", "name": "Romanian Female"}
 
 
+def test_status_reports_unavailable_when_diff_singer_renderer_is_missing():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/diffsinger/singers":
+            return httpx.Response(200, json=[{"id": "female-ro", "name": "Romanian Female"}])
+        if request.url.path == "/api/renderers":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    client = OpenUtauAPIClient(_config(), transport=httpx.MockTransport(handler))
+    result = client.status()
+    assert result["reachable"] is True
+    assert result["singer_count"] == 1
+    assert result["per_part_render"] is False
+    assert result["available"] is False
+
+
 def test_status_rejects_non_list_singer_payload():
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"items": []})

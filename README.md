@@ -121,7 +121,7 @@ chmod +x ./run-openutau-api.command
 ./run-openutau-api.command
 ~~~
 
-Keep that process running while using MIDI-MP4. The MIDI-MP4 client checks the DiffSinger singer-discovery and renderer endpoints, then calls the API's per-part WAV renderer. The default endpoint is http://127.0.0.1:5040.
+Run this script in a second Terminal window and leave it open while using MIDI-MP4. The MIDI-MP4 client checks the DiffSinger singer-discovery endpoint and confirms that the API advertises the `DIFFSINGER` renderer before enabling automatic rendering. Both programs should run as the same macOS user and use the same OpenUtau Singer folders (including the `AdditionalSingerPath` in `prefs.json`); the singer IDs are relative paths inside those folders. The default endpoint is http://127.0.0.1:5040.
 
 Optional environment variables for the MIDI-MP4 process:
 
