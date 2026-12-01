@@ -268,9 +268,30 @@ import JSZip from "jszip";
     return String(Math.floor(safe / 60)).padStart(2, "0") + ":" + String(safe % 60).padStart(2, "0");
   }
 
+  function resolvePartVoice(voiceLabel) {
+    if (!state.score) return null;
+    const partNames = state.score.part_names || {};
+    if (Object.prototype.hasOwnProperty.call(partNames, voiceLabel)) return voiceLabel;
+    const satbIndex = SATB.indexOf(voiceLabel);
+    if (satbIndex < 0) return null;
+    const orderedVoice = (state.score.voice_order || Object.keys(partNames))[satbIndex];
+    return orderedVoice && Object.prototype.hasOwnProperty.call(partNames, orderedVoice) ? orderedVoice : null;
+  }
+
   function selectedVoices() {
-    return [...document.querySelectorAll(".voice-chip input:checked")].map((input) => input.value)
-      .filter((voice) => state.score && Object.prototype.hasOwnProperty.call(state.score.part_names, voice));
+    if (!state.score) return [];
+    const checkedLabels = new Set(
+      [...document.querySelectorAll(".voice-chip input:checked")].map((input) => input.value)
+    );
+    const availableVoices = new Set(
+      (state.score.notes || [])
+        .filter((event) => !event.is_rest && event.pitch !== null)
+        .map((event) => event.voice)
+    );
+    return SATB
+      .filter((label) => checkedLabels.has(label))
+      .map((label) => resolvePartVoice(label))
+      .filter((voice, index, list) => voice && availableVoices.has(voice) && list.indexOf(voice) === index);
   }
 
   function showError(message) {
@@ -333,7 +354,7 @@ import JSZip from "jszip";
     }
     document.querySelectorAll("[data-midi-voice]").forEach((button) => {
       const voice = button.dataset.midiVoice;
-      button.disabled = voice !== "all" && !Object.prototype.hasOwnProperty.call(score.part_names, voice);
+      button.disabled = voice !== "all" && !resolvePartVoice(voice);
     });
   }
 
@@ -383,8 +404,8 @@ import JSZip from "jszip";
 
   function createMidi(voice = "all") {
     if (!state.score) throw new Error("Importă mai întâi o partitură.");
-    const selected = voice === "all" ? Object.keys(state.score.part_names) : [voice];
-    if (!selected.every((name) => Object.prototype.hasOwnProperty.call(state.score.part_names, name))) {
+    const selected = voice === "all" ? Object.keys(state.score.part_names) : [resolvePartVoice(voice)];
+    if (!selected.every((name) => name && Object.prototype.hasOwnProperty.call(state.score.part_names, name))) {
       throw new Error("Vocea selectată nu există în partitură.");
     }
     const bpm = Number($("tempo").value);
