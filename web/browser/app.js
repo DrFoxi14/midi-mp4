@@ -1604,6 +1604,9 @@ import JSZip from "jszip";
     $("video-preview").hidden = true;
     $("video-preview").removeAttribute("src");
     $("video-status").textContent = "Importă o partitură pentru a exporta video.";
+    $("lyric-now").textContent = "Importă o partitură cu versuri";
+    $("lyric-now").classList.add("lyric-empty");
+    $("measure-now").textContent = "Măsura — · Bătaia —";
     document.querySelectorAll("[data-midi-voice]").forEach((button) => { button.disabled = true; });
     $("note-count").textContent = "—";
     $("duration").textContent = "—";
@@ -1680,6 +1683,8 @@ import JSZip from "jszip";
       scoreLoaded: Boolean(state.score),
       totalQuarters: state.score?.total_quarters ?? 0,
       noteCount: state.score?.note_count ?? 0,
+      measureCount: state.score?.measures?.length ?? 0,
+      lyricCount: (state.score?.notes || []).reduce((count, event) => count + (event.lyrics || []).filter((lyric) => lyric.text).length, 0),
       voices: state.score?.voices_found ?? [],
       selectedVoices: selectedVoices(),
       audioContextState: state.audioContext?.state ?? "not-created",
