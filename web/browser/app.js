@@ -760,6 +760,7 @@ import JSZip from "jszip";
       $("export-video").disabled = false;
       $("video-status").textContent = "Gata pentru export. Formatul MP4/WebM se alege automat după capabilitățile browserului.";
       showAnalysis(score);
+      updateChoirCueUI(choirCueAtQuarter(0));
       $("upload-status").textContent = "Import reușit: " + file.name + " · procesat local";
       $("cursor-label").textContent = "Cursor: pregătit";
       $("runtime-status").textContent = "Partitură încărcată local";
@@ -837,6 +838,7 @@ import JSZip from "jszip";
     $("playback-progress").value = 0;
     $("playback-time").textContent = "00:00 / " + formatTime(state.playbackDuration);
     $("cursor-label").textContent = "Cursor: oprit";
+    updateChoirCueUI(choirCueAtQuarter(0));
   }
 
   function ensureAudioBus(context) {
@@ -971,6 +973,7 @@ import JSZip from "jszip";
       const musicSeconds = Math.max(0, elapsed - offsetSeconds);
       const q = quartersAtSeconds(musicSeconds, tempos);
       syncCursor(q);
+      updateChoirCueUI(choirCueAtQuarter(q, voices));
       const progress = total ? Math.min(100, 100 * elapsed / total) : 100;
       $("playback-progress").value = progress;
       $("playback-time").textContent = formatTime(elapsed) + " / " + formatTime(total);
@@ -984,6 +987,7 @@ import JSZip from "jszip";
         $("playback-progress").value = 100;
         $("cursor-label").textContent = "Cursor: final";
         $("piano-status").textContent = "Preview încheiat.";
+        updateChoirCueUI(choirCueAtQuarter(total, voices));
         return;
       }
       state.animationFrame = requestAnimationFrame(update);
