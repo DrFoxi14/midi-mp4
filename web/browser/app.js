@@ -1038,7 +1038,7 @@ import JSZip from "jszip";
           if (event.data && event.data.size) chunks.push(event.data);
         };
         recorder.onerror = (event) => reject(event.error || new Error("Înregistrarea video a eșuat."));
-        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || supportedMime }));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || availableMimes[0] || "video/webm" }));
       });
 
       stopPlayback();
