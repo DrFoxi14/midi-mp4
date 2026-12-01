@@ -19,41 +19,41 @@
         <direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>80</per-minute></metronome></direction-type>
         <sound tempo="80"/>
       </direction>
-      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>begin</syllabic><text>Al</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>middle</syllabic><text>le</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>middle</syllabic><text>lu</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>end</syllabic><text>ia</text></lyric></note>
     </measure>
     <measure number="2">
-      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>begin</syllabic><text>Al</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>middle</syllabic><text>le</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>F</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>F</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>middle</syllabic><text>lu</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>end</syllabic><text>ia</text></lyric></note>
     </measure>
     <measure number="3">
       <print new-system="yes"/>
-      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>begin</syllabic><text>Al</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>middle</syllabic><text>le</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>middle</syllabic><text>lu</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>end</syllabic><text>ia</text></lyric></note>
     </measure>
     <measure number="4">
-      <note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>begin</syllabic><text>Al</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>1</staff><lyric number="1"><syllabic>middle</syllabic><text>le</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>A</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>A</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>middle</syllabic><text>lu</text></lyric></note>
       <backup><duration>4</duration></backup>
-      <note><pitch><step>F</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      <note><pitch><step>F</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff><lyric number="1"><syllabic>end</syllabic><text>ia</text></lyric></note>
     </measure>
   </part>
 </score-partwise>

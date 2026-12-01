@@ -28,7 +28,9 @@ import JSZip from "jszip";
     videoRecorder: null,
     videoRecording: false,
     videoUrl: null,
-    videoSystemTrace: []
+    videoSystemTrace: [],
+    lastVoiceColorCounts: {},
+    lastMetronomeTicks: 0
   };
 
   function canonicalVoice(name) {
@@ -73,6 +75,7 @@ import JSZip from "jszip";
     const tempoMarks = [];
     const groupInfo = new Map();
     const clefsByPart = new Map();
+    const measureTimelineByIndex = new Map();
     let totalQuarters = 0;
 
     for (let partIndex = 0; partIndex < partNodes.length; partIndex++) {
@@ -80,11 +83,15 @@ import JSZip from "jszip";
       const partName = rawNames[partIndex];
       let divisions = 1;
       let partOffset = 0;
+      let meterNumerator = 4;
+      let meterDenominator = 4;
       const staffClefs = new Map();
       const measures = [...part.children].filter((node) => node.localName === "measure");
 
       for (let measureIndex = 0; measureIndex < measures.length; measureIndex++) {
         const measure = measures[measureIndex];
+        const measureStartQ = partOffset;
+        const measureNumber = measure.getAttribute("number") || String(measureIndex + 1);
         let cursor = 0;
         let lastOnset = 0;
         let measureEnd = 0;
@@ -97,6 +104,18 @@ import JSZip from "jszip";
               const staffNumber = String(clefNode.getAttribute("number") || "1");
               const sign = childText(clefNode, "sign").toUpperCase();
               if (sign) staffClefs.set(staffNumber, sign);
+            }
+            const timeNode = [...element.children].find((node) => node.localName === "time");
+            if (timeNode) {
+              const beatsText = childText(timeNode, "beats");
+              const beatType = Number(childText(timeNode, "beat-type"));
+              const numerator = beatsText.split("+").map((part) => Number(part.trim()))
+                .filter((value) => Number.isFinite(value) && value > 0)
+                .reduce((sum, value) => sum + value, 0);
+              if (numerator > 0 && Number.isFinite(beatType) && beatType > 0) {
+                meterNumerator = numerator;
+                meterDenominator = beatType;
+              }
             }
             continue;
           }
@@ -144,13 +163,29 @@ import JSZip from "jszip";
               staff: staffNumber, voice_id: voiceId, pitches: []
             });
           }
+          const lyricEntries = [...element.children]
+            .filter((node) => node.localName === "lyric")
+            .map((lyricNode) => {
+              const text = [...lyricNode.children]
+                .filter((node) => node.localName === "text")
+                .map((node) => node.textContent?.trim() || "")
+                .filter(Boolean)
+                .join("");
+              return {
+                verse: String(lyricNode.getAttribute("number") || "1"),
+                text,
+                syllabic: childText(lyricNode, "syllabic") || "single"
+              };
+            })
+            .filter((lyric) => lyric.text);
+
           const restNode = [...element.children].find((node) => node.localName === "rest");
           if (restNode) {
             rawNotes.push({
               group_key: groupKey, part_name: partName, pitch: null,
               start_q: partOffset + startLocal, duration_q: durationQ,
-              is_rest: true, tie: null,
-              measure: measure.getAttribute("number") || String(measureIndex + 1)
+              is_rest: true, tie: null, lyrics: [],
+              measure: measureNumber
             });
             continue;
           }
@@ -176,11 +211,32 @@ import JSZip from "jszip";
           rawNotes.push({
             group_key: groupKey, part_name: partName, pitch,
             start_q: partOffset + startLocal, duration_q: durationQ,
-            is_rest: false, tie,
-            measure: measure.getAttribute("number") || String(measureIndex + 1)
+            is_rest: false, tie, lyrics: lyricEntries,
+            measure: measureNumber
           });
         }
-        partOffset += measureEnd;
+
+        const measureData = {
+          index: measureIndex,
+          number: measureNumber,
+          start_q: measureStartQ,
+          end_q: measureStartQ + Math.max(measureEnd, cursor),
+          numerator: meterNumerator,
+          denominator: meterDenominator
+        };
+        const existingMeasure = measureTimelineByIndex.get(measureIndex);
+        if (!existingMeasure) {
+          measureTimelineByIndex.set(measureIndex, measureData);
+        } else {
+          existingMeasure.start_q = Math.min(existingMeasure.start_q, measureData.start_q);
+          existingMeasure.end_q = Math.max(existingMeasure.end_q, measureData.end_q);
+          if (partIndex === 0) {
+            existingMeasure.number = measureData.number;
+            existingMeasure.numerator = measureData.numerator;
+            existingMeasure.denominator = measureData.denominator;
+          }
+        }
+        partOffset += Math.max(measureEnd, cursor);
       }
 
       totalQuarters = Math.max(totalQuarters, partOffset);
@@ -209,15 +265,11 @@ import JSZip from "jszip";
       return true;
     };
 
-    // Explicit part names take precedence when a part contains one notated voice.
     for (const group of groups) {
       if (groupsPerPart.get(group.part_index) !== 1) continue;
       assign(group, canonicalVoice(group.part_name));
     }
 
-    // SATB choir convention: treble-clef staves contain Soprano/Alto;
-    // bass-clef staves contain Tenor/Bass. Within each staff, the higher
-    // median pitch is the upper voice.
     for (const sign of ["G", "F"]) {
       const candidates = groups
         .filter((group) => group.clef_sign === sign && !assignment.has(group.key))
@@ -228,9 +280,6 @@ import JSZip from "jszip";
       }
     }
 
-    // For ordinary four-part exports without explicit clefs, infer the order
-    // from pitch range. The most sustained/central register is not guessed:
-    // use each group's median pitch only as a deterministic fallback.
     const remaining = groups.filter((group) => !assignment.has(group.key))
       .sort((a, b) => b.median_pitch - a.median_pitch);
     const fallbackVoices = SATB.filter((voice) => !usedVoices.has(voice));
@@ -268,6 +317,7 @@ import JSZip from "jszip";
       duration_q: event.duration_q,
       is_rest: event.is_rest,
       tie: event.tie,
+      lyrics: event.lyrics || [],
       measure: event.measure,
       staff: groupInfo.get(event.group_key)?.staff,
       voice_id: groupInfo.get(event.group_key)?.voice_id
@@ -279,13 +329,14 @@ import JSZip from "jszip";
     let tempos = [...uniqueTempos.values()].sort((a, b) => a.start_q - b.start_q);
     if (!tempos.length || tempos[0].start_q > 0) tempos.unshift({ start_q: 0, bpm: tempos[0]?.bpm || 100 });
 
+    const measureTimeline = [...measureTimelineByIndex.values()].sort((a, b) => a.start_q - b.start_q);
     const title = childText([...root.children].find((node) => node.localName === "work"), "work-title")
       || childText(root, "movement-title")
       || sourceName.replace(/\.[^.]+$/, "");
     const voiceOrder = SATB.filter((voice) => Object.prototype.hasOwnProperty.call(names, voice));
     return {
       title, part_names: names, voice_order: voiceOrder, voice_metadata: voiceMetadata,
-      notes, tempos, total_quarters: totalQuarters,
+      notes, tempos, measures: measureTimeline, total_quarters: totalQuarters,
       note_count: notes.filter((event) => !event.is_rest && event.pitch !== null).length,
       voices_found: voiceOrder.filter((voice) => notes.some((event) => event.voice === voice))
     };
@@ -423,6 +474,155 @@ import JSZip from "jszip";
     return String(Math.floor(safe / 60)).padStart(2, "0") + ":" + String(safe % 60).padStart(2, "0");
   }
 
+  function choirCueAtQuarter(positionQ, voices = selectedVoices()) {
+    if (!state.score) return {
+      measureLabel: "Măsură —",
+      beatLabel: "Bătaie —",
+      lyricText: "",
+      measureProgress: 0
+    };
+    const q = Math.max(0, Number(positionQ) || 0);
+    const measures = state.score.measures || [];
+    let measure = measures.find((item) => q >= item.start_q - 1e-4 && q < item.end_q - 1e-4);
+    if (!measure && measures.length) {
+      measure = q < measures[0].start_q ? measures[0] : measures[measures.length - 1];
+    }
+    const numerator = Math.max(1, Number(measure?.numerator) || 4);
+    const denominator = Math.max(1, Number(measure?.denominator) || 4);
+    const measureStart = Number(measure?.start_q) || 0;
+    const measureEnd = Math.max(measureStart + 0.001, Number(measure?.end_q) || measureStart + numerator * 4 / denominator);
+    const measureOffset = Math.max(0, q - measureStart);
+    const measureLength = Math.max(0.001, measureEnd - measureStart);
+    let beatLabel;
+
+    // In compound 6/8, 9/8 and 12/8, show both the conductor's dotted-quarter
+    // pulse and the internal eighth-note subdivision.
+    if (denominator === 8 && numerator >= 6 && numerator % 3 === 0) {
+      const groupLength = 3 * 4 / denominator;
+      const groupCount = numerator / 3;
+      const pulse = Math.min(groupCount, Math.floor(measureOffset / groupLength) + 1);
+      const subdivision = Math.min(3, Math.floor((measureOffset % groupLength) / (4 / denominator)) + 1);
+      beatLabel = "Pulsul " + pulse + "/" + groupCount + " · subdiviziunea " + subdivision + "/3";
+    } else {
+      const beatLength = 4 / denominator;
+      const beat = Math.min(numerator, Math.floor(measureOffset / beatLength) + 1);
+      beatLabel = "Bătaia " + beat + "/" + numerator;
+    }
+
+    const lyricByText = new Map();
+    for (const voice of voices) {
+      const lyricEvents = (state.score.notes || [])
+        .filter((event) => event.voice === voice && !event.is_rest && event.lyrics?.some((lyric) => lyric.text))
+        .sort((a, b) => a.start_q - b.start_q);
+      if (!lyricEvents.length) continue;
+      let active = null;
+      for (const event of lyricEvents) {
+        if (event.start_q <= q + 1e-4) active = event;
+        else break;
+      }
+      if (!active) active = lyricEvents[0];
+      const lyric = active.lyrics.find((item) => item.text);
+      if (!lyric) continue;
+      const suffix = ["begin", "middle"].includes(lyric.syllabic) ? "–" : "";
+      const text = lyric.text + suffix;
+      if (!lyricByText.has(text)) lyricByText.set(text, []);
+      lyricByText.get(text).push(voice);
+    }
+
+    const lyricParts = [...lyricByText.entries()];
+    let lyricText = "";
+    if (lyricParts.length === 1) {
+      lyricText = lyricParts[0][0];
+    } else if (lyricParts.length > 1) {
+      lyricText = lyricParts.map(([text, partVoices]) =>
+        partVoices.map((voice) => voice === "Bass" ? "Bas" : voice).join("/") + ": " + text
+      ).join("   ·   ");
+    }
+
+    return {
+      measureNumber: measure?.number || "—",
+      measureLabel: "Măsura " + (measure?.number || "—"),
+      beatLabel,
+      lyricText,
+      measureProgress: Math.max(0, Math.min(1, measureOffset / measureLength)),
+      measureIndex: measure?.index ?? -1
+    };
+  }
+
+  function applyVoiceFocus() {
+    if (!state.osmd || !state.score) return;
+    const graphic = osmdGraphicSheet();
+    const instruments = state.osmd.Sheet?.Instruments || [];
+    const voiceForStaffAndId = new Map();
+    const colors = {
+      Soprano: "#A63B50",
+      Alto: "#7652A1",
+      Tenor: "#345F9D",
+      Bass: "#28755B"
+    };
+
+    for (const [voice, meta] of Object.entries(state.score.voice_metadata || {})) {
+      const instrument = instruments[Number(meta.part_index)];
+      const staffIndexInPart = Math.max(0, Number(meta.staff || 1) - 1);
+      const staff = instrument?.Staves?.[staffIndexInPart];
+      const staffIndex = staff?.idInMusicSheet;
+      if (Number.isFinite(staffIndex) && meta.voice_id !== undefined) {
+        voiceForStaffAndId.set(String(staffIndex) + ":" + String(meta.voice_id), voice);
+      }
+    }
+
+    const selected = new Set(selectedVoices());
+    const muteUnselected = selected.size > 0 && selected.size < Object.keys(colors).length;
+    const counts = {};
+    for (const measure of (graphic?.MeasureList || []).flat()) {
+      if (!measure) continue;
+      const staffIndex = measure.ParentStaff?.idInMusicSheet;
+      if (!Number.isFinite(staffIndex)) continue;
+      for (const staffEntry of measure.staffEntries || []) {
+        for (const graphicalVoiceEntry of staffEntry.graphicalVoiceEntries || []) {
+          const sourceVoice = graphicalVoiceEntry.parentVoiceEntry?.ParentVoice;
+          const voiceId = sourceVoice?.VoiceId;
+          const voice = voiceForStaffAndId.get(String(staffIndex) + ":" + String(voiceId));
+          if (!voice) continue;
+          const color = selected.size === 0
+            ? "#24272B"
+            : selected.has(voice) ? colors[voice] : (muteUnselected ? "#B8BEC3" : colors[voice]);
+          for (const note of graphicalVoiceEntry.notes || []) {
+            if (typeof note.setColor !== "function") continue;
+            try {
+              note.setColor(color, {
+                applyToBeams: true,
+                applyToFlag: true,
+                applyToLyrics: true,
+                applyToModifiers: true,
+                applyToNoteheads: true,
+                applyToStem: true,
+                applyToTies: true
+              });
+              counts[voice] = (counts[voice] || 0) + 1;
+            } catch (error) {
+              console.warn("Could not color a score note", error);
+            }
+          }
+        }
+      }
+    }
+    state.lastVoiceColorCounts = counts;
+    return counts;
+  }
+
+  function updateChoirCueUI(cue) {
+    const lyric = $("lyric-now");
+    const location = $("measure-now");
+    if (lyric) {
+      lyric.textContent = cue?.lyricText || "Fără versuri în această partitură";
+      lyric.classList.toggle("lyric-empty", !cue?.lyricText);
+    }
+    if (location) {
+      location.textContent = [cue?.measureLabel, cue?.beatLabel].filter(Boolean).join("  ·  ");
+    }
+  }
+
   function resolvePartVoice(voiceLabel) {
     if (!state.score) return null;
     const partNames = state.score.part_names || {};
@@ -543,6 +743,7 @@ import JSZip from "jszip";
     await osmd.load(displayXml, state.score.title);
     osmd.render();
     state.osmd = osmd;
+    applyVoiceFocus();
     state.lastCursorQ = 0;
     try {
       if (osmd.cursor) {
@@ -624,6 +825,7 @@ import JSZip from "jszip";
       $("export-video").disabled = false;
       $("video-status").textContent = "Gata pentru export. Formatul MP4/WebM se alege automat după capabilitățile browserului.";
       showAnalysis(score);
+      updateChoirCueUI(choirCueAtQuarter(0));
       $("upload-status").textContent = "Import reușit: " + file.name + " · procesat local";
       $("cursor-label").textContent = "Cursor: pregătit";
       $("runtime-status").textContent = "Partitură încărcată local";
@@ -701,6 +903,7 @@ import JSZip from "jszip";
     $("playback-progress").value = 0;
     $("playback-time").textContent = "00:00 / " + formatTime(state.playbackDuration);
     $("cursor-label").textContent = "Cursor: oprit";
+    updateChoirCueUI(choirCueAtQuarter(0));
   }
 
   function ensureAudioBus(context) {
@@ -778,6 +981,55 @@ import JSZip from "jszip";
     }
   }
 
+  function scheduleMetronomeClick(context, startAt, accented) {
+    const bus = ensureAudioBus(context);
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const onset = Math.max(context.currentTime + 0.008, startAt);
+    const peak = accented ? 0.17 : 0.095;
+    const finish = onset + (accented ? 0.085 : 0.06);
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(accented ? 1480 : 1050, onset);
+    gain.gain.setValueAtTime(0.0001, onset);
+    gain.gain.exponentialRampToValueAtTime(peak, onset + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, finish);
+    oscillator.connect(gain);
+    gain.connect(bus.input);
+    oscillator.start(onset);
+    oscillator.stop(finish + 0.01);
+    state.activeNodes.push(oscillator, gain);
+  }
+
+  function scheduleMetronome(context, origin, tempos) {
+    state.lastMetronomeTicks = 0;
+    if (!$("metronome-enabled")?.checked || !state.score) return 0;
+    const measures = state.score.measures || [];
+    const sequence = measures.length ? measures : [{
+      start_q: 0,
+      end_q: state.score.total_quarters,
+      numerator: 4,
+      denominator: 4
+    }];
+    let ticks = 0;
+    for (const measure of sequence) {
+      const start = Number(measure.start_q) || 0;
+      const end = Number(measure.end_q) || start;
+      const numerator = Math.max(1, Number(measure.numerator) || 4);
+      const denominator = Math.max(1, Number(measure.denominator) || 4);
+      const beatLength = denominator === 8 && numerator >= 6 && numerator % 3 === 0
+        ? 3 * 4 / denominator
+        : 4 / denominator;
+      if (!(beatLength > 0) || !(end > start)) continue;
+      for (let q = start, beat = 0; q < end - 1e-4; q += beatLength, beat++) {
+        const at = origin + secondsAtQuarter(q, tempos);
+        scheduleMetronomeClick(context, at, beat === 0);
+        ticks++;
+      }
+    }
+    state.lastMetronomeTicks = ticks;
+    return ticks;
+  }
+
   async function playPreview() {
     if (!state.score) return;
     const voices = selectedVoices();
@@ -819,6 +1071,7 @@ import JSZip from "jszip";
       const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
       scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
     }
+    const metronomeTicks = scheduleMetronome(context, origin, tempos);
 
     state.playbackStart = origin;
     state.playbackDuration = total;
@@ -835,6 +1088,7 @@ import JSZip from "jszip";
       const musicSeconds = Math.max(0, elapsed - offsetSeconds);
       const q = quartersAtSeconds(musicSeconds, tempos);
       syncCursor(q);
+      updateChoirCueUI(choirCueAtQuarter(q, voices));
       const progress = total ? Math.min(100, 100 * elapsed / total) : 100;
       $("playback-progress").value = progress;
       $("playback-time").textContent = formatTime(elapsed) + " / " + formatTime(total);
@@ -848,12 +1102,14 @@ import JSZip from "jszip";
         $("playback-progress").value = 100;
         $("cursor-label").textContent = "Cursor: final";
         $("piano-status").textContent = "Preview încheiat.";
+        updateChoirCueUI(choirCueAtQuarter(total, voices));
         return;
       }
       state.animationFrame = requestAnimationFrame(update);
     };
     state.animationFrame = requestAnimationFrame(update);
-    $("piano-status").textContent = "Audio activ · " + selectedEvents.length + " note · " + voices.join(", ");
+    $("piano-status").textContent = "Audio activ · " + selectedEvents.length + " note · " + voices.join(", ")
+      + (metronomeTicks ? " · metronom " + metronomeTicks + " bătăi" : "");
   }
 
 
@@ -1045,16 +1301,16 @@ import JSZip from "jszip";
     return shot.crop.left + 20;
   }
 
-  function drawChoirSystem(ctx, shot, cursorX, alpha, scoreTitle, totalSystems, selectedVoices) {
+  function drawChoirSystem(ctx, shot, cursorX, alpha, scoreTitle, totalSystems, selectedVoices, cue) {
     const canvasWidth = ctx.canvas.width;
     const canvasHeight = ctx.canvas.height;
-    const headerHeight = 132;
-    const footerHeight = 100;
+    const headerHeight = 128;
+    const footerHeight = 166;
     const stage = {
       x: 86,
-      y: headerHeight + 34,
+      y: headerHeight + 28,
       width: canvasWidth - 172,
-      height: canvasHeight - headerHeight - footerHeight - 70
+      height: canvasHeight - headerHeight - footerHeight - 52
     };
     const source = shot.sourceCrop;
     const fitScale = Math.min(stage.width / source.width, stage.height / source.height);
@@ -1070,28 +1326,36 @@ import JSZip from "jszip";
     ctx.fillStyle = "#F5F1E8";
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
-    // High-contrast header for choir members: title, system and measure range.
+    // Calm, high-contrast header: system and current measure/beat are the
+    // information a singer needs first. The score title stays secondary.
     ctx.fillStyle = "#16232B";
     ctx.fillRect(0, 0, canvasWidth, headerHeight);
     ctx.fillStyle = "#A6E7C3";
     ctx.font = "700 18px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.fillText("MIDI–MP4  /  COR SATB", 86, 38);
+    ctx.fillText("MIDI–MP4  /  COR SATB", 86, 34);
     ctx.fillStyle = "#FFFFFF";
-    ctx.font = "700 34px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.fillText(String(scoreTitle || "Partitură SATB").slice(0, 58), 86, 82);
-    ctx.fillStyle = "#D2DCE0";
-    ctx.font = "600 19px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.font = "700 29px -apple-system, BlinkMacSystemFont, sans-serif";
+    let title = String(scoreTitle || "Partitură SATB");
+    const titleMaxWidth = 980;
+    while (title.length > 4 && ctx.measureText(title).width > titleMaxWidth) {
+      title = title.slice(0, -2).trimEnd() + "…";
+    }
+    ctx.fillText(title, 86, 82);
+
     ctx.textAlign = "right";
-    ctx.fillText("SISTEM " + (shot.index + 1) + " / " + totalSystems, canvasWidth - 86, 56);
-    const measureLabel = shot.measureStart !== null
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 24px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("SISTEM " + (shot.index + 1) + " / " + totalSystems, canvasWidth - 86, 50);
+    ctx.fillStyle = "#A6E7C3";
+    ctx.font = "700 19px -apple-system, BlinkMacSystemFont, sans-serif";
+    const fallbackMeasure = shot.measureStart !== null
       ? (shot.measureStart === shot.measureEnd ? "MĂSURA " + shot.measureStart : "MĂSURI " + shot.measureStart + "–" + shot.measureEnd)
       : "PARTITURĂ SINCRONIZATĂ";
-    ctx.fillStyle = "#A6E7C3";
-    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.fillText(measureLabel, canvasWidth - 86, 88);
+    const currentPosition = [cue?.measureLabel, cue?.beatLabel].filter(Boolean).join("  ·  ");
+    ctx.fillText(currentPosition || fallbackMeasure, canvasWidth - 86, 88);
     ctx.textAlign = "left";
 
-    // Large, centered full system. Both treble and bass staves stay on screen.
+    // Complete score system: all staves, lyrics, clefs and barlines stay together.
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(drawX - 18, drawY - 16, drawWidth + 36, drawHeight + 32);
     ctx.drawImage(
@@ -1100,7 +1364,7 @@ import JSZip from "jszip";
       drawX, drawY, drawWidth, drawHeight
     );
 
-    // A soft translucent reading guide plus a high-contrast vertical line.
+    // A soft reading band plus a high-contrast cursor line.
     const cursorInRange = outputCursorX >= drawX - 2 && outputCursorX <= drawX + drawWidth + 2;
     if (cursorInRange) {
       ctx.fillStyle = "rgba(224, 67, 82, 0.13)";
@@ -1123,7 +1387,7 @@ import JSZip from "jszip";
       ctx.fill();
     }
 
-    // Fixed voice legend and unobtrusive reading progress.
+    // Choir footer: voice legend, current syllable/word and measure progress.
     const footerY = canvasHeight - footerHeight;
     ctx.fillStyle = "#E8E3D9";
     ctx.fillRect(0, footerY, canvasWidth, footerHeight);
@@ -1132,26 +1396,49 @@ import JSZip from "jszip";
       ["ALTO", "#7652A1"],
       ["TENOR", "#345F9D"],
       ["BAS", "#28755B"]
-    ].filter(([name]) => selectedVoices.some((voice) => voice.toLowerCase() === name.toLowerCase() || (name === "BAS" && voice === "Bass")));
-    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, sans-serif";
+    ].filter(([name]) => selectedVoices.some((voice) =>
+      voice.toLowerCase() === name.toLowerCase() || (name === "BAS" && voice === "Bass")
+    ));
+
+    ctx.font = "700 16px -apple-system, BlinkMacSystemFont, sans-serif";
     let x = 86;
     for (const [name, color] of voiceNames) {
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x + 7, footerY + 36, 7, 0, Math.PI * 2);
+      ctx.arc(x + 7, footerY + 27, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = "#26333A";
-      ctx.fillText(name, x + 24, footerY + 42);
-      x += 190;
+      ctx.fillText(name, x + 24, footerY + 33);
+      x += 186;
     }
-    ctx.fillStyle = "#73808A";
-    ctx.font = "500 14px -apple-system, BlinkMacSystemFont, sans-serif";
+
+    const lyricText = cue?.lyricText || "Urmărește partitura și cursorul roșu";
+    ctx.fillStyle = cue?.lyricText ? "#172A35" : "#6F7A80";
+    ctx.textAlign = "center";
+    ctx.font = cue?.lyricText
+      ? "700 38px -apple-system, BlinkMacSystemFont, sans-serif"
+      : "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
+    const lyricMaxWidth = canvasWidth - 220;
+    let visibleLyric = lyricText;
+    while (visibleLyric.length > 4 && ctx.measureText(visibleLyric).width > lyricMaxWidth) {
+      visibleLyric = visibleLyric.slice(0, -2).trimEnd() + "…";
+    }
+    ctx.fillText(visibleLyric, canvasWidth / 2, footerY + 91);
+
+    const progressLeft = 86;
+    const progressTop = footerY + 127;
+    const progressWidth = canvasWidth - 172;
+    ctx.fillStyle = "#C8CFCB";
+    ctx.fillRect(progressLeft, progressTop, progressWidth, 8);
+    ctx.fillStyle = "#2D8060";
+    ctx.fillRect(progressLeft, progressTop, progressWidth * Math.max(0, Math.min(1, cue?.measureProgress || 0)), 8);
     ctx.textAlign = "right";
-    ctx.fillText("Urmărește linia roșie; sistemul următor apare la schimbarea rândului muzical.", canvasWidth - 86, footerY + 42);
+    ctx.fillStyle = "#66747A";
+    ctx.font = "500 12px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("Progresul măsurii", canvasWidth - 86, footerY + 153);
     ctx.textAlign = "left";
     ctx.restore();
   }
-
 
   function downloadVideoBlob(blob, title) {
     const mime = blob.type || state.videoRecorder?.mimeType || "video/webm";
@@ -1301,9 +1588,10 @@ import JSZip from "jszip";
         }
       };
 
-      const drawFrame = (elapsed) => {
+      const drawFrame = (elapsed, positionQ = 0) => {
         const shot = currentSystemShot(shots);
         const cursorX = cursorXWithinShot(shot);
+        const choirCue = choirCueAtQuarter(positionQ, voices);
         if (lastShot && shot.id !== lastShot.id) {
           previousShot = lastShot;
           previousCursorX = lastCursorX;
@@ -1315,12 +1603,12 @@ import JSZip from "jszip";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (previousShot && transitionStartedAt >= 0 && elapsed - transitionStartedAt < systemTransitionSeconds) {
           const blend = Math.max(0, Math.min(1, (elapsed - transitionStartedAt) / systemTransitionSeconds));
-          drawChoirSystem(ctx, previousShot, previousCursorX, 1 - blend, state.score.title, shots.length, voices);
-          drawChoirSystem(ctx, shot, cursorX, blend, state.score.title, shots.length, voices);
+          drawChoirSystem(ctx, previousShot, previousCursorX, 1 - blend, state.score.title, shots.length, voices, choirCue);
+          drawChoirSystem(ctx, shot, cursorX, blend, state.score.title, shots.length, voices, choirCue);
         } else {
           previousShot = null;
           transitionStartedAt = -1;
-          drawChoirSystem(ctx, shot, cursorX, 1, state.score.title, shots.length, voices);
+          drawChoirSystem(ctx, shot, cursorX, 1, state.score.title, shots.length, voices, choirCue);
         }
         lastShot = shot;
         lastCursorX = cursorX;
@@ -1329,7 +1617,7 @@ import JSZip from "jszip";
       // Set the playback position at the start of the score before the first frame.
       state.osmd.cursor?.reset?.();
       state.osmd.cursor?.update?.();
-      drawFrame(0);
+      drawFrame(0, 0);
 
       recorder.start(1000);
       const origin = context.currentTime + 0.18;
@@ -1340,18 +1628,22 @@ import JSZip from "jszip";
         const end = origin + secondsAtQuarter(event.start_q + event.duration_q, tempos);
         scheduleTone(context, event.pitch, start, Math.max(start + 0.04, end), 0.82);
       }
+      const metronomeTicks = scheduleMetronome(context, origin, tempos);
 
-      status.textContent = "Înregistrez partitura pentru cor · " + shots.length + " sisteme · " + recorder.mimeType + ".";
+      status.textContent = "Înregistrez partitura pentru cor · " + shots.length + " sisteme"
+        + (metronomeTicks ? " · metronom inclus" : "") + " · " + recorder.mimeType + ".";
       await new Promise((resolve) => {
         const frame = () => {
           const elapsed = Math.max(0, context.currentTime - origin);
           const musicSeconds = Math.max(0, elapsed - offsetSeconds);
           const q = quartersAtSeconds(musicSeconds, tempos);
           syncCursor(q);
-          drawFrame(elapsed);
+          drawFrame(elapsed, q);
           progress.value = Math.min(100, 100 * elapsed / Math.max(0.1, total));
+          const cue = choirCueAtQuarter(q, voices);
+          updateChoirCueUI(cue);
           status.textContent = "Sistem " + (shots.findIndex((shot) => shot.id === lastShot?.id) + 1)
-            + " / " + shots.length + " · " + formatTime(elapsed) + " / " + formatTime(total);
+            + " / " + shots.length + " · " + cue.measureLabel + " · " + formatTime(elapsed) + " / " + formatTime(total);
           if (elapsed >= total + 0.35) {
             if (recorder.state === "recording") recorder.stop();
             return resolve();
@@ -1430,6 +1722,9 @@ import JSZip from "jszip";
     $("video-preview").hidden = true;
     $("video-preview").removeAttribute("src");
     $("video-status").textContent = "Importă o partitură pentru a exporta video.";
+    $("lyric-now").textContent = "Importă o partitură cu versuri";
+    $("lyric-now").classList.add("lyric-empty");
+    $("measure-now").textContent = "Măsura — · Bătaia —";
     document.querySelectorAll("[data-midi-voice]").forEach((button) => { button.disabled = true; });
     $("note-count").textContent = "—";
     $("duration").textContent = "—";
@@ -1476,7 +1771,34 @@ import JSZip from "jszip";
     });
   });
   $("pause-button").addEventListener("click", stopPlayback);
-  $("download-midi").addEventListener("click", () => downloadMidi("all"));
+  document.querySelectorAll("[data-voice-preset]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const preset = button.dataset.voicePreset;
+      document.querySelectorAll(".voice-chip input").forEach((input) => {
+        input.checked = preset === "all" || input.value === preset;
+      });
+      document.querySelectorAll("[data-voice-preset]").forEach((item) => {
+        item.classList.toggle("preset-active", item === button);
+      });
+      applyVoiceFocus();
+      updateChoirCueUI(choirCueAtQuarter(0, selectedVoices()));
+    });
+  });
+  document.querySelectorAll(".voice-chip input").forEach((input) => {
+    input.addEventListener("change", () => {
+      const checked = [...document.querySelectorAll(".voice-chip input:checked")].map((item) => item.value);
+      const allSelected = checked.length === 4;
+      document.querySelectorAll("[data-voice-preset]").forEach((button) => {
+        button.classList.toggle("preset-active",
+          (button.dataset.voicePreset === "all" && allSelected)
+          || (button.dataset.voicePreset !== "all" && checked.length === 1 && checked[0] === button.dataset.voicePreset)
+        );
+      });
+      applyVoiceFocus();
+      updateChoirCueUI(choirCueAtQuarter(0, selectedVoices()));
+    });
+  });
+    $("download-midi").addEventListener("click", () => downloadMidi("all"));
   document.querySelectorAll("[data-midi-voice]").forEach((button) => {
     button.addEventListener("click", () => downloadMidi(button.dataset.midiVoice));
   });
@@ -1506,8 +1828,13 @@ import JSZip from "jszip";
       scoreLoaded: Boolean(state.score),
       totalQuarters: state.score?.total_quarters ?? 0,
       noteCount: state.score?.note_count ?? 0,
+      measureCount: state.score?.measures?.length ?? 0,
+      lyricCount: (state.score?.notes || []).reduce((count, event) => count + (event.lyrics || []).filter((lyric) => lyric.text).length, 0),
       voices: state.score?.voices_found ?? [],
       selectedVoices: selectedVoices(),
+      voiceColorCounts: { ...state.lastVoiceColorCounts },
+      metronomeEnabled: Boolean($("metronome-enabled")?.checked),
+      metronomeTickCount: state.lastMetronomeTicks,
       audioContextState: state.audioContext?.state ?? "not-created",
       audioRms: audioRms(),
       activeAudioNodes: state.activeNodes.length,

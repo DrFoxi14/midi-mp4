@@ -8,7 +8,7 @@
   <title>MIDI-MP4 — Browser Studio</title>
   <link rel="stylesheet" href="./assets/styles.css">
   <script src="./vendor/osmd.js" defer></script>
-  <script src="./assets/app.js?v=20261201-choir-system" defer></script>
+  <script src="./assets/app.js?v=20261201-choir-lyrics-beat" defer></script>
 </head>
 <body>
 <header class="topbar">
@@ -68,6 +68,16 @@
         </div>
       </div>
       <div class="progress-line"><progress id="playback-progress" max="100" value="0"></progress><span id="playback-time">00:00 / 00:00</span></div>
+      <div class="choir-cue" aria-live="polite">
+        <div class="choir-cue-label">
+          <span class="eyebrow">INDICAȚII PENTRU COR</span>
+          <strong id="measure-now">Măsura — · Bătaia —</strong>
+        </div>
+        <div class="choir-cue-lyric">
+          <span>TEXT CURENT</span>
+          <strong id="lyric-now" class="lyric-empty">Importă o partitură cu versuri</strong>
+        </div>
+      </div>
       <div class="control-grid">
         <label class="control-block">
           <span>Tempo de referință</span>
@@ -87,6 +97,19 @@
         <label class="voice-chip tenor"><input type="checkbox" value="Tenor" checked> Tenor</label>
         <label class="voice-chip bass"><input type="checkbox" value="Bass" checked> Bass</label>
       </div>
+      <label class="metronome-toggle">
+        <input id="metronome-enabled" type="checkbox">
+        <span><strong>Metronom discret</strong><small>Accent pe prima bătaie; inclus și în exportul video</small></span>
+      </label>
+      <div class="voice-presets" aria-label="Selectare rapidă a vocilor">
+        <span>Repetiție:</span>
+        <button type="button" class="voice-preset preset-active" data-voice-preset="all">Cor complet</button>
+        <button type="button" class="voice-preset" data-voice-preset="Soprano">Numai Soprano</button>
+        <button type="button" class="voice-preset" data-voice-preset="Alto">Numai Alto</button>
+        <button type="button" class="voice-preset" data-voice-preset="Tenor">Numai Tenor</button>
+        <button type="button" class="voice-preset" data-voice-preset="Bass">Numai Bas</button>
+      </div>
+      <p class="voice-focus-help">Vocea aleasă este evidențiată direct în partitură; celelalte sunt estompate, ca să poți urmări mai ușor linia ta.</p>
       <p id="piano-status" class="piano-status" aria-live="polite">Audio synth generat local cu Web Audio API.</p>
     </section>
 
@@ -146,7 +169,7 @@
       <span class="privacy-icon">⌂</span>
       <div><strong>Procesare 100% în browser.</strong><p>Partitura rămâne pe dispozitiv. Pagina nu trimite fișiere către un backend și nu cere chei API.</p></div>
     </section>
-    <p class="version-text">MIDI-MP4 · BROWSER BUILD 0.2.0</p>
+    <p class="version-text">MIDI-MP4 · BROWSER BUILD 0.3.0</p>
   </aside>
 </main>
 </body>

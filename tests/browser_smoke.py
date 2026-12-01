@@ -53,12 +53,48 @@ try:
             """() => {
               const panel = document.querySelector('#score-panel');
               const diagnostics = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
-              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 16 && diagnostics.systemCount >= 2;
+              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 16
+                && diagnostics.systemCount >= 2 && diagnostics.measureCount === 4 && diagnostics.lyricCount >= 16;
             }""",
             timeout=10_000,
         )
 
+        page.locator('[data-voice-preset="Alto"]').click()
+        selected = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().selectedVoices")
+        if selected != ["Alto"]:
+            failures.append("Solo Alto preset did not isolate the Alto voice: " + repr(selected))
+        page.locator('[data-voice-preset="all"]').click()
+        selected = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().selectedVoices")
+        if len(selected or []) != 4:
+            failures.append("Full choir preset did not select all four voices: " + repr(selected))
+        color_counts = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().voiceColorCounts")
+        if not color_counts or any(color_counts.get(voice, 0) < 4 for voice in ["Soprano", "Alto", "Tenor", "Bass"]):
+            failures.append("Score notes were not color-mapped for all SATB voices: " + repr(color_counts))
+
+        page.locator("#metronome-enabled").check()
         page.locator("#preview-button").click()
+        metronome_ticks = page.evaluate("window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.().metronomeTickCount")
+        if not metronome_ticks or metronome_ticks < 16:
+            failures.append("Metronome did not schedule all 16 quarter-note beats: " + repr(metronome_ticks))
+        try:
+            page.wait_for_function(
+                """() => {
+                  const lyric = document.querySelector('#lyric-now');
+                  const measure = document.querySelector('#measure-now');
+                  return lyric && !lyric.classList.contains('lyric-empty')
+                    && lyric.textContent.includes('Al')
+                    && measure && measure.textContent.includes('Măsura 1')
+                    && measure.textContent.includes('Bătaia 1/4');
+                }""",
+                timeout=5_000,
+            )
+        except PlaywrightTimeoutError:
+            cue = page.evaluate("""() => ({
+              lyric: document.querySelector('#lyric-now')?.textContent,
+              measure: document.querySelector('#measure-now')?.textContent,
+              diagnostics: window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()
+            })""")
+            failures.append("Live lyric/measure cue was not shown: " + repr(cue))
         try:
             page.wait_for_function(
                 """() => {
@@ -119,4 +155,4 @@ if failures:
         print(" - " + failure)
     raise SystemExit(1)
 
-print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, Web Audio was non-silent, and video export produced a non-empty blob that followed both systems.")
+print("BROWSER SMOKE TEST PASSED: SATB two-system demo loaded, all four/solo voice presets worked, lyric and beat cues updated, Web Audio was non-silent, and the video followed both systems.")

@@ -71,12 +71,13 @@ A static browser client is available in `web/browser/`. It does not call FastAPI
 
 - Import: MusicXML `.musicxml`, `.xml`, and compressed MusicXML `.mxl` (maximum source file size 50 MB).
 - Display: OpenSheetMusicDisplay renders the imported score in the browser. The browser build normalizes SATB clefs to treble for Soprano/Alto and bass for Tenor/Bass where the part/staff mapping is unambiguous.
-- Voice analysis: the browser parser reads MusicXML part, staff, voice ID, clef, pitch, rests, durations, ties, measures and tempo markings. It can split the common two-staff SATB layout into four independent voices.
+- Voice analysis: the browser parser reads MusicXML part, staff, voice ID, clef, pitch, rests, durations, ties, lyrics, measures and tempo markings. It can split the common two-staff SATB layout into four independent voices.
+- Rehearsal presets: select the complete choir or isolate Soprano, Alto, Tenor or Bass with one tap; the same selection controls preview and video audio.
+- Preview: a lightweight synthesized preview runs locally through Web Audio API; the OSMD cursor follows the audio clock. The rehearsal panel displays the active lyric syllable, measure, beat, and measure progress.
 - MIDI: downloads the full ensemble as separate tracks or an individual named voice.
-- Preview: a lightweight synthesized preview runs locally through Web Audio API; the OSMD cursor follows the audio clock.
-- Choir video: each complete music system is shown as one readable frame, keeping the paired treble/bass staves together. The red guide follows the current notes within that system; the next system enters with a short crossfade. The video header identifies the system and measure range, and the footer shows selected voices. A player preview appears before download.
-- Video export: browser-native recording combines the score system, moving guide and synthesized audio. It exports MP4 when the browser supports MP4 recording, otherwise WebM. The browser tab must remain open and visible while the real-time recording runs.
-- Demo: use **Încarcă demo SATB** to test a two-staff score with Soprano/Alto in treble clef and Tenor/Bass in bass clef, across two systems. The automated browser test checks that the video follows both systems.
+- Choir video: each complete music system is shown as one readable frame, keeping the paired treble/bass staves together. The red guide follows the current notes within that system; the next system enters with a short crossfade. The header identifies the current system, measure and beat; the footer shows selected voices, current lyric syllable and measure progress. A player preview appears before download.
+- Video export: browser-native recording combines the score system, moving guide, lyric/beat cues and synthesized audio. It exports MP4 when the browser supports MP4 recording, otherwise WebM. The browser tab must remain open and visible while the real-time recording runs.
+- Demo: use **Încarcă demo SATB** to test a two-staff score with Soprano/Alto in treble clef and Tenor/Bass in bass clef, across two systems. The demo includes a short syllabic lyric line. The automated browser test checks solo/full-choir presets, live lyric/beat cues and progression through both systems.
 - Not included yet: direct MuseScore `.mscz` import. The browser parser remains a first implementation; unusual notation constructs still need separate validation.
 
 GitHub Actions builds this static client. The site address is `https://drfoxi14.github.io/midi-mp4/`. GitHub Pages uses static hosting only; there is no remote score-processing backend.

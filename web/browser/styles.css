@@ -19,3 +19,29 @@
 .video-panel .choir-video-points span{white-space:nowrap}
 .video-panel .video-export-actions .button{min-width:210px}
 @media(max-width:700px){.video-preview{max-height:260px}.video-panel .choir-video-points{display:grid;grid-template-columns:1fr;gap:7px}.video-panel .video-export-actions .button{width:100%}}
+
+
+.choir-cue{display:grid;grid-template-columns:minmax(180px,260px) minmax(0,1fr);gap:12px;margin:12px 0 18px}
+.choir-cue-label,.choir-cue-lyric{border:1px solid var(--line);border-radius:11px;background:#14191c;padding:13px 15px;min-width:0}
+.choir-cue-label .eyebrow{margin-bottom:8px;color:#93a1a1}
+.choir-cue-label strong{display:block;color:#a6e7c3;font-size:14px;line-height:1.45}
+.choir-cue-lyric>span{display:block;color:#9098a4;font-size:9px;font-weight:800;letter-spacing:.15em;margin-bottom:7px}
+.choir-cue-lyric strong{display:block;color:#f2f4f6;font-size:clamp(17px,2.1vw,24px);font-weight:680;line-height:1.25;overflow-wrap:anywhere}
+.choir-cue-lyric strong.lyric-empty{color:#7f8794;font-size:14px;font-weight:500}
+@media(max-width:700px){.choir-cue{grid-template-columns:1fr;gap:8px}.choir-cue-label,.choir-cue-lyric{padding:11px 13px}.choir-cue-lyric strong{font-size:18px}}
+
+
+.voice-presets{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:12px}
+.voice-presets>span{font-size:10px;color:var(--muted);margin-right:3px}
+.voice-preset{border:1px solid #39404b;background:#20242c;color:#cfd3dc;padding:7px 10px;border-radius:8px;font:inherit;font-size:10px;font-weight:650;cursor:pointer}
+.voice-preset:hover{border-color:#95e4bd;color:#f4f7f6}
+.voice-preset.preset-active{background:#1d382b;border-color:#548d6e;color:#b9f1d0}
+@media(max-width:700px){.voice-presets{gap:6px}.voice-preset{padding:7px 8px;font-size:9px}}
+
+.voice-focus-help{margin:8px 1px 0;font-size:10px;line-height:1.45;color:#9da5b2}
+
+.metronome-toggle{display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;margin-top:13px;padding:10px 12px;border:1px solid #343a44;border-radius:10px;background:#14191c;cursor:pointer}
+.metronome-toggle input{width:16px;height:16px;accent-color:var(--accent)}
+.metronome-toggle span{display:flex;flex-direction:column;gap:4px}
+.metronome-toggle strong{font-size:11px;color:#dce7e2}
+.metronome-toggle small{font-size:10px;color:#8f9b9d;line-height:1.35}
