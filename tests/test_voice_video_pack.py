@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 import app.main as main_module
 from app.core import NoteEvent, ScoreData, TempoEvent
 from app.main import ScoreRecord
-from app.vocals import vocal_stem_metadata_path, vocal_stem_path
 
 
 def _record(tmp_path: Path) -> ScoreRecord:
