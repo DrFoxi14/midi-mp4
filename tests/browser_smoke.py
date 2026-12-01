@@ -53,12 +53,31 @@ try:
             """() => {
               const panel = document.querySelector('#score-panel');
               const diagnostics = window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.();
-              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 16 && diagnostics.systemCount >= 2;
+              return panel && !panel.hidden && diagnostics?.scoreLoaded && diagnostics.noteCount === 16
+                && diagnostics.systemCount >= 2 && diagnostics.measureCount === 4 && diagnostics.lyricCount >= 16;
             }""",
             timeout=10_000,
         )
 
         page.locator("#preview-button").click()
+        try:
+            page.wait_for_function(
+                """() => {
+                  const lyric = document.querySelector('#lyric-now');
+                  const measure = document.querySelector('#measure-now');
+                  return lyric && !lyric.classList.contains('lyric-empty')
+                    && lyric.textContent.includes('Al')
+                    && measure && measure.textContent.includes('Măsura 1');
+                }""",
+                timeout=5_000,
+            )
+        except PlaywrightTimeoutError:
+            cue = page.evaluate("""() => ({
+              lyric: document.querySelector('#lyric-now')?.textContent,
+              measure: document.querySelector('#measure-now')?.textContent,
+              diagnostics: window.__MIDI_MP4_DIAGNOSTICS__?.snapshot?.()
+            })""")
+            failures.append("Live lyric/measure cue was not shown: " + repr(cue))
         try:
             page.wait_for_function(
                 """() => {
