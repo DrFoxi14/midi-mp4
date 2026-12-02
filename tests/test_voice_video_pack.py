@@ -150,6 +150,29 @@ def test_voice_video_pack_marks_imported_singing_wav_per_voice(tmp_path, monkeyp
     assert sources["Bass"] == "instrumental_synth_fallback"
 
 
+def test_voice_video_pack_manifest_discloses_cloud_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIDI_MP4_DEPLOYMENT_MODE", "online")
+    record = _record(tmp_path)
+
+    def fake_render(score, musicxml_path, output_path, **options):
+        output_path.write_bytes(b"fake video")
+        return {"bytes": 10, "duration_seconds": 2.5, "renderer": "test-double"}
+
+    monkeypatch.setattr(main_module, "render_score_video", fake_render)
+    archive_path = tmp_path / "voice-videos-cloud.zip"
+    main_module._build_voice_video_pack(
+        record, archive_path, 100, "1080p", "mp4", {}
+    )
+
+    with zipfile.ZipFile(archive_path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        readme = archive.read("README.txt").decode("utf-8")
+
+    assert manifest["storage_mode"] == "cloud"
+    assert "private cloud workspace" in manifest["privacy"]
+    assert "cloud" in readme.casefold()
+
+
 def test_voice_video_pack_requires_explicit_engraving_consent(tmp_path, monkeypatch):
     record = _record(tmp_path)
     score_id = "voice-video-consent-test"
