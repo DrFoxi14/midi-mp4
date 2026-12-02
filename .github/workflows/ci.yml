@@ -1,4 +1,4 @@
-name: MIDI-MP4 CI and cloud deploy
+name: MIDI-MP4 CI and cardless cloud runtime
 
 on:
   push:
@@ -84,43 +84,3 @@ jobs:
         uses: docker/setup-buildx-action@v3
       - name: Build the complete online runtime
         run: docker buildx build --load --file cloud/Dockerfile --tag midi-mp4-online:ci .
-
-  deploy-online:
-    name: Deploy private cloud workstation
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/all-online-cloud'
-    needs: tests
-    runs-on: ubuntu-latest
-    env:
-      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
-      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      MIDI_MP4_APP_PASSWORD: ${{ secrets.MIDI_MP4_APP_PASSWORD }}
-      MIDI_MP4_SESSION_SECRET: ${{ secrets.MIDI_MP4_SESSION_SECRET }}
-      MIDI_MP4_OPENUTAU_API_KEY: ${{ secrets.MIDI_MP4_OPENUTAU_API_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Validate deployment secrets
-        shell: bash
-        run: |
-          set -euo pipefail
-          for name in MODAL_TOKEN_ID MODAL_TOKEN_SECRET MIDI_MP4_APP_PASSWORD MIDI_MP4_SESSION_SECRET MIDI_MP4_OPENUTAU_API_KEY; do
-            if [[ -z "${!name:-}" ]]; then
-              echo "::error::Missing GitHub Actions secret: $name"
-              exit 1
-            fi
-          done
-          test "${#MIDI_MP4_APP_PASSWORD}" -ge 16
-          test "${#MIDI_MP4_SESSION_SECRET}" -ge 32
-          test "${#MIDI_MP4_OPENUTAU_API_KEY}" -ge 32
-      - name: Install Modal SDK
-        run: python -m pip install "modal==1.7.0"
-      - name: Create or rotate Modal runtime secret
-        shell: bash
-        run: |
-          set -euo pipefail
-          modal secret create --force midi-mp4-online \
-            MIDI_MP4_REQUIRE_LOGIN=true \
-            "MIDI_MP4_APP_PASSWORD=$MIDI_MP4_APP_PASSWORD" \
-            "MIDI_MP4_SESSION_SECRET=$MIDI_MP4_SESSION_SECRET" \
-            "MIDI_MP4_OPENUTAU_API_KEY=$MIDI_MP4_OPENUTAU_API_KEY"
-      - name: Deploy private cloud workstation
-        run: modal deploy -m cloud.modal_app
