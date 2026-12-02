@@ -69,3 +69,10 @@ def test_macos_singing_api_binds_only_to_loopback_and_restores_pinned_sources():
     assert "0.0.0.0" in launcher
     assert "trap restore_project_files EXIT INT TERM" in launcher
     assert 'git -C "$API_DIR/third_party/openutau" checkout --quiet -- OpenUtau.Core/OpenUtau.Core.csproj' in launcher
+
+
+
+def test_macos_singing_api_runs_under_shell_trap_for_source_cleanup():
+    launcher = (ROOT / "run-openutau-api.command").read_text(encoding="utf-8")
+    assert 'dotnet run --project "$PROJECT" --no-restore --urls "$API_BIND_URL"' in launcher
+    assert 'exec dotnet run --project "$PROJECT"' not in launcher
