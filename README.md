@@ -227,13 +227,10 @@ A static browser client is available in `web/browser/`. It does not call FastAPI
 
 GitHub Actions builds this static client. The site address is `https://drfoxi14.github.io/midi-mp4/`. GitHub Pages uses static hosting only; there is no remote score-processing backend.
 
-## Hosted web test
-
-The FastAPI service can serve the complete interface and processing API from one Render URL. GitHub Pages is also configured as an optional separate frontend.
-
-See [docs/WEB_TEST_DEPLOYMENT.md](docs/WEB_TEST_DEPLOYMENT.md) for deployment steps.
-
-**Web-mode privacy:** in a hosted test, MusicXML files and SoundFonts you upload are sent to the remote server for processing. Use only test material you are allowed to upload. The hosted API uses a shared access key and is not a production multi-user service.
 
 
-**Hosted neural-singing limitation:** the Render test deployment does not run the companion OpenUtau Core API. Automatic DiffSinger WAV rendering is available only when that companion is installed locally and reachable; hosted web sessions may use imported WAV stems or the instrumental preview fallback.
+## Hosted API deployment
+
+The FastAPI workstation in this branch is local-first and currently does **not** implement the shared access-key middleware used by the earlier Render test configuration. Do not deploy this API publicly or expose its port on a network. The Render/Docker deployment files are intentionally omitted until authentication is implemented and verified end-to-end.
+
+The static Browser Studio can still be published independently through GitHub Pages. It does not call the FastAPI backend and processes the supported MusicXML workflow inside the browser.
