@@ -15,6 +15,8 @@ def test_cloud_dockerfile_uses_supported_dotnet_and_verified_musescore():
     assert "libicu74" in dockerfile
     assert "net10.0" in dockerfile
     assert "Microsoft.ML.OnnxRuntime.Gpu.Linux/Microsoft.ML.OnnxRuntime" in dockerfile
+    assert 'grep -Eq \'Microsoft.ML.OnnxRuntime" Version="[0-9]' in dockerfile
+    assert 'Version="1.24.4"' not in dockerfile
     assert "libfuse2" in dockerfile.split("FROM python:")[0]
     assert 'Microsoft.AspNetCore.OpenApi" Version="10.0.15"' in dockerfile
     assert "MuseScore-Studio-4.7.7.261109195-x86_64.AppImage" in dockerfile
