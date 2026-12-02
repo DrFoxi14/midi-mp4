@@ -83,6 +83,7 @@ ONLINE_AUTH_EXEMPT_PATHS = {"/api/auth/session", "/api/auth/login", "/api/auth/l
 _login_lock = threading.Lock()
 _login_attempts: dict[str, dict[str, float | int]] = {}
 _volume_commit_lock = threading.Lock()
+_mixer_settings_lock = threading.Lock()
 
 
 def _online_login_required() -> bool:
@@ -281,18 +282,21 @@ def update_mixer_settings(score_id: str, kind: str, payload: MixerSettingsReques
     record = get_score(score_id)
     values = _validate_voice_volumes(payload.values, set(record.score.part_names))
     settings_path = record.directory / ".mixer-settings.json"
-    stored: dict[str, Any] = {}
-    if settings_path.is_file():
-        try:
-            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                stored = loaded
-        except (OSError, json.JSONDecodeError):
-            stored = {}
-    stored[kind] = values
-    temporary_path = settings_path.with_suffix(".tmp")
-    temporary_path.write_text(json.dumps(stored, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary_path.replace(settings_path)
+    # All mixer kinds share one JSON file. Serialize the read/modify/write cycle
+    # so simultaneous base/video/audio saves cannot erase each other's profiles.
+    with _mixer_settings_lock:
+        stored: dict[str, Any] = {}
+        if settings_path.is_file():
+            try:
+                loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    stored = loaded
+            except (OSError, json.JSONDecodeError):
+                stored = {}
+        stored[kind] = values
+        temporary_path = settings_path.with_suffix(".tmp")
+        temporary_path.write_text(json.dumps(stored, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary_path.replace(settings_path)
     return {"configured": True, "values": values}
 
 
