@@ -4,6 +4,8 @@ from io import BytesIO
 from pathlib import Path
 import wave
 
+from fastapi.testclient import TestClient
+
 import app.main as main_module
 from app.core import ScoreData
 
