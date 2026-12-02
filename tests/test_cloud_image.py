@@ -24,24 +24,21 @@ def test_cloud_dockerfile_uses_supported_dotnet_and_verified_musescore():
     assert "QT_QPA_PLATFORM=offscreen" in dockerfile
 
 
-def test_modal_runtime_is_private_persistent_and_single_writer():
-    modal_source = (ROOT / "cloud" / "modal_app.py").read_text(encoding="utf-8")
-    assert 'OPENUTAU_URL = "http://127.0.0.1:5040"' in modal_source
-    assert 'volumes={"/data": data_volume}' in modal_source
-    assert "data_volume.reload()" in modal_source
-    assert "configure_cloud_volume_commit(data_volume.commit)" in modal_source
-    assert "max_containers=1" in modal_source
-    assert "Auth__Enabled" in modal_source
-    assert "Auth__ApiKey" in modal_source
-    assert "@modal.asgi_app(requires_proxy_auth=False)" in modal_source
-
-
-def test_cloud_deploy_is_manual_and_only_for_the_cloud_branch():
+def test_paid_modal_runtime_and_deploy_are_removed():
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "workflow_dispatch:" in workflow
-    assert "deploy-online:" in workflow
-    assert "github.event_name == 'workflow_dispatch'" in workflow
-    assert "refs/heads/feature/all-online-cloud" in workflow
-    assert 'modal deploy -m cloud.modal_app' in workflow
-    assert "MODAL_TOKEN_ID" in workflow
-    assert "MIDI_MP4_APP_PASSWORD" in workflow
+    assert not (ROOT / "cloud" / "modal_app.py").exists()
+    assert "deploy-online:" not in workflow
+    assert "modal deploy" not in workflow
+    assert "MODAL_TOKEN_ID" not in workflow
+    assert "MIDI_MP4_APP_PASSWORD" not in workflow
+
+
+def test_free_public_runner_builds_and_smoke_tests_real_satb_videos():
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    smoke_test = (ROOT / "tests" / "cloud_render_smoke.py").read_text(encoding="utf-8")
+    assert "runs-on: ubuntu-latest" in workflow
+    assert "docker buildx build --load --file cloud/Dockerfile" in workflow
+    assert "tests/cloud_render_smoke.py" in workflow
+    assert '["ffprobe", "-v", "error"' in smoke_test
+    assert 'expected_voices = ["Soprano", "Alto", "Tenor", "Bass"]' in smoke_test
+    assert "instrumental_synth_fallback" in smoke_test
