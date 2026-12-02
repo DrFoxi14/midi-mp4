@@ -227,8 +227,6 @@ GitHub Actions builds this static client. The site address is `https://drfoxi14.
 
 ## Remote cloud processing status
 
-The published GitHub Pages Browser Studio remains static and browser-only. The full FastAPI + DiffSinger rendering API is not currently deployed. The old Modal runtime and billing workflow have been removed. The no-card replacement (Cloudflare Workers/KV Free coordinator plus temporary GitHub Actions public runner) is specified in [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md), but its encrypted upload, authenticated job dispatch, runner lifecycle and encrypted result delivery still need implementation and end-to-end verification.
-
-Do not expose the FastAPI port publicly. Until the cardless job pipeline passes its privacy/security tests, use the published static Browser Studio only for its currently supported in-browser MusicXML workflow.
+The published GitHub Pages Browser Studio remains static and browser-only. No paid hosted service is used or planned. The free GitHub Actions runner is used only to validate a fixed public demo score by building the CPU runtime, rendering four MP4 files and publishing a one-day test artifact. It is not a public upload service. If the output is accepted, the intended full renderer will move to the user's MacBook, keeping scores and voicebanks local. See [the free-proof and Mac-runtime plan](docs/CLOUD_DEPLOYMENT.md).
 
 The static Browser Studio can still be published independently through GitHub Pages. It does not call the FastAPI backend and processes the supported MusicXML workflow inside the browser.
