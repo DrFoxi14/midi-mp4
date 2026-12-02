@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix="midi-mp4-cloud-smoke-") as temp_dir:
         if [item["voice"] for item in videos] != expected_voices:
             raise SystemExit(f"Manifest does not contain four ordered SATB videos: {videos!r}")
         for item in videos:
-            name = item["path"]
+            name = item["file"]
             data = archive.read(name)
             if len(data) < 1000:
                 raise SystemExit(f"{name} is unexpectedly small ({len(data)} bytes)")
@@ -84,4 +84,4 @@ with tempfile.TemporaryDirectory(prefix="midi-mp4-cloud-smoke-") as temp_dir:
         if sources != {"instrumental_synth_fallback"}:
             raise SystemExit(f"Smoke test expected instrumental fallback without voicebanks, got {sources!r}")
 
-print("CLOUD RENDER SMOKE TEST PASSED: MSCX/MusicXML import, SATB parsing, four real MP4 renders, ZIP export and FFprobe validation.")
+print("CLOUD RENDER SMOKE TEST PASSED: MusicXML import, SATB parsing, four real MP4 renders, ZIP export and FFprobe validation.")
