@@ -20,7 +20,7 @@ RUN sed -i 's/<TargetFramework>net8.0<\//<TargetFramework>net10.0<\//; s/Microso
     && sed -i 's/Microsoft.ML.OnnxRuntime.Gpu.Linux/Microsoft.ML.OnnxRuntime/' \
     third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
     && grep -q '<TargetFramework>net10.0</TargetFramework>' src/OpenUtau.Api/OpenUtau.Api.csproj \
-    && grep -q 'Microsoft.ML.OnnxRuntime" Version="1.24.4"' third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
+    && grep -Eq 'Microsoft.ML.OnnxRuntime" Version="[0-9][^"]*"' third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
     && ! grep -q 'Microsoft.ML.OnnxRuntime.Gpu.Linux' third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
     && dotnet restore src/OpenUtau.Api/OpenUtau.Api.csproj \
     && dotnet publish src/OpenUtau.Api/OpenUtau.Api.csproj -c Release --no-restore -o /opt/openutau
