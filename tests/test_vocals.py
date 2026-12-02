@@ -164,3 +164,37 @@ def test_vocal_engine_status_handles_no_installed_singer_roots(tmp_path, monkeyp
     status = vocals.vocal_engine_status()
     assert status["singer_bank_count"] == 0
     assert status["singer_bank_directory"] is None
+
+
+def test_vocal_stem_inventory_requires_an_existing_valid_pcm_wav(tmp_path):
+    stems = tmp_path / "vocal-stems"
+    stems.mkdir()
+    wav_path = vocals.vocal_stem_path(stems, "Soprano")
+    meta_path = vocals.vocal_stem_metadata_path(stems, "Soprano")
+    metadata = {"voice": "Soprano", "reference_bpm": 100, "duration_seconds": 0.4}
+
+    meta_path.write_text(json.dumps(metadata), encoding="utf-8")
+    missing = vocals.list_vocal_stems(stems, ["Soprano"])["voices"][0]
+    assert missing["uploaded"] is False
+    assert missing["missing_file"] is True
+    assert missing["usable"] is False
+
+    wav_path.write_bytes(b"not a wav")
+    invalid = vocals.list_vocal_stems(stems, ["Soprano"])["voices"][0]
+    assert invalid["uploaded"] is True
+    assert invalid["invalid_file"] is True
+    assert invalid["usable"] is False
+    assert vocals.mix_vocal_audio(_score(), stems, ["Soprano"], 100) is None
+
+    wav_path.write_bytes(_bass_wav())
+    valid = vocals.list_vocal_stems(stems, ["Soprano"])["voices"][0]
+    assert valid["uploaded"] is True
+    assert valid["invalid_file"] is False
+    assert valid["usable"] is True
+
+    meta_path.unlink()
+    orphan = vocals.list_vocal_stems(stems, ["Soprano"])["voices"][0]
+    assert orphan["uploaded"] is False
+    assert orphan["orphan_file"] is True
+    assert orphan["usable"] is False
+    assert vocals.mix_vocal_audio(_score(), stems, ["Soprano"], 100) is None

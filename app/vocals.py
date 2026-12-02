@@ -120,24 +120,48 @@ def mark_vocal_stem_stale(
 def list_vocal_stems(stems_dir: Path, voices: list[str]) -> dict[str, Any]:
     items = []
     for voice in voices:
+        wav_path = vocal_stem_path(stems_dir, voice)
         meta = stem_metadata(stems_dir, voice) if stems_dir.exists() else None
         stale = bool(meta and meta.get("stale"))
+        wav_exists = wav_path.is_file()
+        validation_error = None
+        if meta and wav_exists:
+            try:
+                # The manifest and auto-render decision must never trust a WAV
+                # merely because its sidecar metadata still exists on disk.
+                validate_vocal_wav(wav_path)
+            except ValueError as exc:
+                validation_error = str(exc)
+        missing_file = bool(meta) and not wav_exists
+        orphan_file = wav_exists and not meta
+        uploaded = bool(meta) and wav_exists
+        usable = uploaded and not stale and validation_error is None
         items.append({
             "voice": voice,
-            "uploaded": bool(meta),
+            "uploaded": uploaded,
             "stale": stale,
             "stale_reason": meta.get("stale_reason") if stale else None,
-            "usable": bool(meta) and not stale,
+            "missing_file": missing_file,
+            "orphan_file": orphan_file,
+            "invalid_file": validation_error is not None,
+            "validation_error": validation_error,
+            "usable": usable,
             "reference_bpm": meta.get("reference_bpm") if meta else None,
             "duration_seconds": meta.get("duration_seconds") if meta else None,
-            "filename": vocal_stem_path(stems_dir, voice).name if meta else None,
+            "filename": wav_path.name if uploaded else None,
         })
     count = sum(1 for item in items if item["uploaded"])
     stale_count = sum(1 for item in items if item["stale"])
+    unusable_count = sum(
+        1 for item in items
+        if not item["usable"] and (item["missing_file"] or item["orphan_file"] or item["invalid_file"])
+    )
     usable_count = sum(1 for item in items if item["usable"])
-    message = f"{count}/{len(items)} piste vocale importate. "
+    message = f"{count}/{len(items)} piste vocale WAV prezente. "
     if stale_count:
-        message += f"{stale_count} depășite după corecturi sunt ignorate; reimportă aceste WAV-uri. "
+        message += f"{stale_count} depășite după corecturi sunt ignorate; regenerează aceste voci. "
+    if unusable_count:
+        message += f"{unusable_count} stem-uri lipsesc sau au WAV invalid și vor fi regenerate ori sintetizate. "
     message += "Vocile fără stem utilizabil folosesc sintetizatorul local."
     return {
         "voices": items,
@@ -274,10 +298,15 @@ def mix_vocal_audio(
         if not path.is_file():
             continue
         meta = stem_metadata(stems_dir, voice)
+        # A WAV without its sidecar, or an invalid WAV with an old sidecar,
+        # is not a usable singing take. Fall back to the local synth rather
+        # than letting a damaged cache file break a whole video export.
         if not meta:
-            raise VocalSynthesisError(
-                f"Stemul pentru {voice} nu are metadate valide. Reimportă fișierul WAV."
-            )
+            continue
+        try:
+            validate_vocal_wav(path)
+        except ValueError:
+            continue
         # A pitch edit changes the score timeline semantically; never reuse a
         # rendered singer WAV that predates that correction.
         if meta.get("stale"):
