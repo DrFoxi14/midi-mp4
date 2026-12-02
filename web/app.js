@@ -245,6 +245,7 @@
   const MIXER_ROOTS = { base: "voice-mixer", video: "video-voice-mixer", audio: "audio-voice-mixer" };
   const MIXER_STORAGE_PREFIX = "midi-mp4-mixer-levels:";
   const cloudMixerCache = {base: {}, video: {}, audio: {}};
+  const mixerSaveQueues = new Map();
   let copiedMix = null;
   let videoMixPreviewRevision = 0;
   let audioMixPreviewRevision = 0;
@@ -284,24 +285,35 @@
     }
     cloudMixerCache[kind] = accepted;
     if (!scoreId) return false;
-    try {
-      await jsonRequest("/api/scores/" + encodeURIComponent(scoreId) + "/mixer-settings/" + kind, {
-        method: "PUT",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({values: accepted})
-      });
-      const legacy = mixerStorageKey(kind, scoreId);
-      const old = savedMixerKey(scoreId);
+
+    // Preserve user-intent order for repeated changes to the same score/profile.
+    // Different profiles may save independently; the API merges them atomically.
+    const queueKey = scoreId + "::" + kind;
+    const previous = mixerSaveQueues.get(queueKey) || Promise.resolve();
+    const saveOperation = previous.catch(() => false).then(async () => {
       try {
-        if (legacy) window.localStorage.removeItem(legacy);
-        if (old) window.localStorage.removeItem(old);
-      } catch (_) {}
-      return true;
-    } catch (err) {
-      const status = kind === "video" ? $("video-mix-status") : kind === "audio" ? $("audio-mix-status") : $("piano-status");
-      if (status) status.textContent = "Nu am putut salva mixul în cloud: " + (err.message || String(err));
-      return false;
-    }
+        await jsonRequest("/api/scores/" + encodeURIComponent(scoreId) + "/mixer-settings/" + kind, {
+          method: "PUT",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({values: accepted})
+        });
+        const legacy = mixerStorageKey(kind, scoreId);
+        const old = savedMixerKey(scoreId);
+        try {
+          if (legacy) window.localStorage.removeItem(legacy);
+          if (old) window.localStorage.removeItem(old);
+        } catch (_) {}
+        return true;
+      } catch (err) {
+        const status = kind === "video" ? $("video-mix-status") : kind === "audio" ? $("audio-mix-status") : $("piano-status");
+        if (status) status.textContent = "Nu am putut salva mixul în cloud: " + (err.message || String(err));
+        return false;
+      }
+    });
+    mixerSaveQueues.set(queueKey, saveOperation);
+    const saved = await saveOperation;
+    if (mixerSaveQueues.get(queueKey) === saveOperation) mixerSaveQueues.delete(queueKey);
+    return saved;
   }
   async function populateVoiceMixer(score) {
     const scoreId = state.scoreId;
