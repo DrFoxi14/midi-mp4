@@ -274,3 +274,26 @@
 #vocal-alignment-table th{position:sticky;top:0;background:#202632;color:#9edbbd;text-align:left;font-weight:700}
 #vocal-alignment-table th,#vocal-alignment-table td{padding:6px 7px;border-bottom:1px solid #ffffff12;vertical-align:top;white-space:nowrap}
 #vocal-alignment-table td:nth-child(3),#vocal-alignment-table td:nth-child(4){white-space:normal;overflow-wrap:anywhere}
+
+
+/* Private cloud sign-in gate. The editor remains covered until a signed session exists. */
+.online-login-gate{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(7,9,13,.96);backdrop-filter:blur(18px)}
+.online-login-gate[hidden]{display:none!important}
+.online-login-card{width:min(100%,420px);padding:clamp(24px,5vw,38px);border:1px solid #ffffff20;border-radius:20px;background:#171b22;box-shadow:0 28px 100px #0009}
+.online-login-mark{width:42px;height:42px;margin-bottom:25px;font-size:22px;border-radius:12px}
+.online-login-card h1{font-size:clamp(28px,6vw,36px);margin:0 0 12px}
+.online-login-description{font-size:13px;line-height:1.6;color:var(--muted);margin:0 0 24px}
+.online-login-label{display:block;color:#dce4ee;font-size:12px;font-weight:700;margin-bottom:8px}
+.online-login-input{display:block;width:100%;padding:13px 14px;border:1px solid #414957;border-radius:10px;background:#0e1117;color:#fff;font:inherit;font-size:15px;outline:none}
+.online-login-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px #95e4bd20}
+.online-login-submit{width:100%;margin-top:14px}
+.online-login-submit:disabled{opacity:.55;cursor:wait}
+.online-login-status{min-height:18px;color:#aab3c1;font-size:11px;line-height:1.5;margin:13px 0 0}
+.cloud-hidden{display:none!important}
+.cloud-voicebank-upload{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;align-items:end;margin-top:16px;padding:12px;border:1px solid #ffffff12;border-radius:10px;background:#12151b}
+.cloud-voicebank-upload label{display:flex;flex-direction:column;gap:7px;min-width:0}
+.cloud-voicebank-upload label span{font-size:10px;color:#acb1c0;font-weight:650}
+.cloud-voicebank-upload input{width:100%;color:#cdd2dc;font:inherit;font-size:11px;min-width:0}
+.cloud-voicebank-upload progress{grid-column:1/-1;width:100%;height:7px;accent-color:var(--accent)}
+.cloud-voicebank-upload .video-status{grid-column:1/-1;margin-top:2px}
+@media(max-width:700px){.cloud-voicebank-upload{grid-template-columns:1fr}}

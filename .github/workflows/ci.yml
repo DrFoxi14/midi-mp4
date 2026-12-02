@@ -1,4 +1,4 @@
-name: Test MIDI-MP4 local and browser clients
+name: MIDI-MP4 CI and cardless cloud runtime
 
 on:
   push:
@@ -63,10 +63,38 @@ jobs:
               raise SystemExit("Missing video dependencies: " + ", ".join(missing))
           PY
       - name: Compile Python
-        run: python -m compileall -q app tests
+        run: python -m compileall -q app tests cloud
       - name: Run unit and end-to-end tests
         run: python -m pytest -q
       - name: Check JavaScript syntax
         run: |
           node --check web/app.js
           node --check web/browser/app.js
+
+
+  cloud-image-build:
+    name: Build cloud image (no push)
+    if: github.event_name != 'workflow_dispatch' && github.ref == 'refs/heads/feature/all-online-cloud'
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build the complete CPU online runtime
+        run: docker buildx build --load --file cloud/Dockerfile --tag midi-mp4-online:ci .
+      - name: Render and validate four real SATB MP4 files
+        run: |
+          mkdir -p "$RUNNER_TEMP/midi-mp4-smoke"
+          docker run --rm \
+            -e MIDI_MP4_SMOKE_ARTIFACT_DIR=/out \
+            -v "$RUNNER_TEMP/midi-mp4-smoke:/out" \
+            --entrypoint python midi-mp4-online:ci tests/cloud_render_smoke.py
+      - name: Publish public demo render for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: midi-mp4-satb-smoke
+          path: ${{ runner.temp }}/midi-mp4-smoke/midi-mp4-satb-smoke.zip
+          if-no-files-found: error
+          retention-days: 1

@@ -1,11 +1,13 @@
-"""Local-only FastAPI application for MIDI-MP4."""
+"""Cloud-capable FastAPI application for the MIDI-MP4 SATB workstation."""
 from __future__ import annotations
 from dataclasses import dataclass
-from pathlib import Path
+import hashlib
+import hmac
 import html
-import json, os, re, shutil, subprocess, tempfile, uuid, zipfile
-from fastapi import BackgroundTasks, Body, FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+import json, os, re, shutil, stat, subprocess, tempfile, threading, time, uuid, zipfile
+from pathlib import Path, PurePosixPath
+from fastapi import BackgroundTasks, Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -33,6 +35,11 @@ DATA_ROOT = Path(os.environ.get("MIDI_MP4_DATA_DIR", str(Path.home() / ".local" 
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_SOUNDFONT_BYTES = 512 * 1024 * 1024
+MAX_VOICEBANK_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_VOICEBANK_UNPACKED_BYTES = 4 * 1024 * 1024 * 1024
+MAX_VOICEBANK_FILES = 50000
+VOICEBANK_CHUNK_BYTES = 8 * 1024 * 1024
+VOICEBANK_UPLOAD_ROOT = DATA_ROOT / ".voicebank-upload-sessions"
 DIRECT_EXTENSIONS = {".musicxml", ".xml", ".mxl", ".mscz", ".mid", ".midi"}
 OMR_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 ALLOWED_EXTENSIONS = DIRECT_EXTENSIONS | OMR_EXTENSIONS
@@ -66,9 +73,369 @@ def _ensure_score_idle(score_id: str) -> None:
         )
 
 
-app = FastAPI(title="MIDI-MP4 Local", version="0.1.0",
-              description="Local-only SATB score analysis and MIDI generation.",
+app = FastAPI(title="MIDI-MP4 Online", version="0.2.0",
+              description="Cloud-hosted SATB score analysis, DiffSinger rendering and video export.",
               docs_url="/api/docs", redoc_url=None)
+
+ONLINE_SESSION_COOKIE = "midi_mp4_session"
+ONLINE_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+ONLINE_AUTH_EXEMPT_PATHS = {"/api/auth/session", "/api/auth/login", "/api/auth/logout"}
+_login_lock = threading.Lock()
+_login_attempts: dict[str, dict[str, float | int]] = {}
+_volume_commit_lock = threading.Lock()
+_mixer_settings_lock = threading.Lock()
+
+
+def _online_login_required() -> bool:
+    return os.environ.get("MIDI_MP4_REQUIRE_LOGIN", "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _online_auth_secrets() -> tuple[str, str]:
+    return (
+        os.environ.get("MIDI_MP4_APP_PASSWORD", ""),
+        os.environ.get("MIDI_MP4_SESSION_SECRET", ""),
+    )
+
+
+def _session_signature(timestamp: int, password: str, secret: str) -> str:
+    payload = f"midi-mp4-online:v1:{timestamp}:{password}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def _make_online_session_token() -> str:
+    password, secret = _online_auth_secrets()
+    if not password or not secret:
+        raise RuntimeError("Online login is enabled but its password/signing secret is missing.")
+    timestamp = int(time.time())
+    return f"{timestamp}.{_session_signature(timestamp, password, secret)}"
+
+
+def _valid_online_session(request: Request) -> bool:
+    if not _online_login_required():
+        return True
+    password, secret = _online_auth_secrets()
+    if not password or not secret:
+        return False
+    try:
+        timestamp_text, supplied_signature = request.cookies.get(ONLINE_SESSION_COOKIE, "").split(".", 1)
+        timestamp = int(timestamp_text)
+    except (ValueError, AttributeError):
+        return False
+    age = int(time.time()) - timestamp
+    return -60 <= age <= ONLINE_SESSION_TTL_SECONDS and hmac.compare_digest(
+        supplied_signature, _session_signature(timestamp, password, secret)
+    )
+
+
+def _login_allowed(client_ip: str) -> tuple[bool, int]:
+    now = time.time()
+    with _login_lock:
+        entry = _login_attempts.get(client_ip)
+        if not entry or now - float(entry.get("window_start", now)) > 900:
+            _login_attempts[client_ip] = {"window_start": now, "failures": 0, "locked_until": 0.0}
+            return True, 0
+        locked_until = float(entry.get("locked_until", 0.0))
+        return (False, max(1, int(locked_until - now))) if locked_until > now else (True, 0)
+
+
+def _record_login_failure(client_ip: str) -> None:
+    now = time.time()
+    with _login_lock:
+        entry = _login_attempts.setdefault(
+            client_ip, {"window_start": now, "failures": 0, "locked_until": 0.0}
+        )
+        if now - float(entry.get("window_start", now)) > 900:
+            entry.update({"window_start": now, "failures": 0, "locked_until": 0.0})
+        entry["failures"] = int(entry.get("failures", 0)) + 1
+        if int(entry["failures"]) >= 5:
+            entry["locked_until"] = now + 900
+
+
+def configure_cloud_volume_commit(callback: Callable[[], None] | None) -> None:
+    """Attach the durable-volume commit callback when running in Modal."""
+    app.state.cloud_volume_commit = callback
+
+
+def _commit_cloud_volume() -> None:
+    callback = getattr(app.state, "cloud_volume_commit", None)
+    if callback is not None:
+        with _volume_commit_lock:
+            callback()
+
+
+def _job_result_path(job_id: str) -> Path:
+    if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+        raise HTTPException(status_code=404, detail="ID de job invalid.")
+    root = (DATA_ROOT / ".job-results").resolve()
+    path = (root / (job_id + ".json")).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="ID de job invalid.") from exc
+    return path
+
+
+def _persist_job_result(collection: dict[str, dict], job_id: str) -> None:
+    job = collection.get(job_id)
+    if not job or job.get("status") not in {"completed", "failed"}:
+        return
+    path = _job_result_path(job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+    _commit_cloud_volume()
+
+
+def _get_job_result(collection: dict[str, dict], job_id: str) -> dict | None:
+    job = collection.get(job_id)
+    if job is not None:
+        return job
+    path = _job_result_path(job_id)
+    if not path.is_file():
+        return None
+    try:
+        recovered = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(recovered, dict) or recovered.get("job_id") != job_id:
+        return None
+    if recovered.get("status") not in {"completed", "failed"}:
+        return None
+    output = recovered.get("path")
+    if recovered.get("status") == "completed" and output:
+        try:
+            resolved = Path(output).resolve()
+            resolved.relative_to(DATA_ROOT.resolve())
+        except (OSError, ValueError):
+            return None
+        if not resolved.is_file():
+            return None
+    collection[job_id] = recovered
+    return recovered
+
+
+@app.middleware("http")
+async def enforce_online_session_and_persist(request: Request, call_next):
+    path = request.url.path
+    if (
+        _online_login_required()
+        and path.startswith("/api/")
+        and path not in ONLINE_AUTH_EXEMPT_PATHS
+        and not _valid_online_session(request)
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Autentifică-te pentru a folosi MIDI-MP4 Online.", "login_required": True},
+            headers={"Cache-Control": "no-store"},
+        )
+    response = await call_next(request)
+    if path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    if (
+        path.startswith("/api/")
+        and "/chunks/" not in path
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and not path.startswith("/api/auth/")
+    ):
+        try:
+            await run_in_threadpool(_commit_cloud_volume)
+        except Exception as exc:
+            print(f"[midi-mp4] Cloud volume commit failed: {exc}", flush=True)
+    return response
+
+
+class OnlineLoginRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=512)
+
+
+
+
+class MixerSettingsRequest(BaseModel):
+    values: dict[str, int] = Field(default_factory=dict, max_length=16)
+
+
+@app.get("/api/scores/{score_id}/mixer-settings/{kind}")
+def get_mixer_settings(score_id: str, kind: str) -> dict:
+    if kind not in {"base", "video", "audio"}:
+        raise HTTPException(status_code=404, detail="Profil de mixer necunoscut.")
+    record = get_score(score_id)
+    settings_path = record.directory / ".mixer-settings.json"
+    if not settings_path.is_file():
+        return {"configured": False, "values": {}}
+    try:
+        stored = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(status_code=500, detail="Nu am putut citi setările mixerului din cloud.")
+    if not isinstance(stored, dict):
+        raise HTTPException(status_code=500, detail="Setările mixerului sunt invalide.")
+    return {
+        "configured": isinstance(stored.get(kind), dict),
+        "values": _validate_voice_volumes(stored.get(kind, {}), set(record.score.part_names)),
+    }
+
+
+@app.put("/api/scores/{score_id}/mixer-settings/{kind}")
+def update_mixer_settings(score_id: str, kind: str, payload: MixerSettingsRequest) -> dict:
+    if kind not in {"base", "video", "audio"}:
+        raise HTTPException(status_code=404, detail="Profil de mixer necunoscut.")
+    record = get_score(score_id)
+    values = _validate_voice_volumes(payload.values, set(record.score.part_names))
+    settings_path = record.directory / ".mixer-settings.json"
+    # All mixer kinds share one JSON file. Serialize the read/modify/write cycle
+    # so simultaneous base/video/audio saves cannot erase each other's profiles.
+    with _mixer_settings_lock:
+        stored: dict[str, Any] = {}
+        if settings_path.is_file():
+            try:
+                loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    stored = loaded
+            except (OSError, json.JSONDecodeError):
+                stored = {}
+        stored[kind] = values
+        temporary_path = settings_path.with_suffix(".tmp")
+        temporary_path.write_text(json.dumps(stored, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary_path.replace(settings_path)
+    return {"configured": True, "values": values}
+
+
+class ConcertSettingsRequest(BaseModel):
+    setlist: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    active_setlist_id: str | None = Field(default=None, max_length=100)
+    auto_advance: bool = False
+
+
+@app.get("/api/user-settings/concert")
+def get_concert_settings() -> dict:
+    settings_path = DATA_ROOT / ".concert-settings.json"
+    if not settings_path.is_file():
+        return {
+            "configured": False,
+            "setlist": [],
+            "active_setlist_id": None,
+            "auto_advance": False,
+        }
+    try:
+        stored = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(status_code=500, detail="Nu am putut citi setările repertoriului din cloud.")
+    if not isinstance(stored, dict):
+        raise HTTPException(status_code=500, detail="Setările repertoriului sunt invalide.")
+    return {
+        "configured": True,
+        "setlist": stored.get("setlist", []),
+        "active_setlist_id": stored.get("active_setlist_id"),
+        "auto_advance": bool(stored.get("auto_advance", False)),
+    }
+
+
+@app.put("/api/user-settings/concert")
+def update_concert_settings(payload: ConcertSettingsRequest) -> dict:
+    sanitized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in payload.setlist:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=422, detail="Fiecare element din repertoriu trebuie să fie un obiect.")
+        item_id = item.get("id")
+        score_id = item.get("scoreId")
+        title = item.get("title")
+        if not isinstance(item_id, str) or not item_id.strip() or len(item_id) > 100:
+            raise HTTPException(status_code=422, detail="Un element din repertoriu are un ID invalid.")
+        if item_id in seen_ids:
+            raise HTTPException(status_code=422, detail="Repertoriul conține ID-uri duplicate.")
+        seen_ids.add(item_id)
+        if not isinstance(score_id, str) or not re.fullmatch(r"[a-f0-9]{32}", score_id):
+            raise HTTPException(status_code=422, detail="Un element din repertoriu referă o partitură invalidă.")
+        if not isinstance(title, str) or not title.strip() or len(title) > 240:
+            raise HTTPException(status_code=422, detail="Un element din repertoriu are un titlu invalid.")
+        tempo_value = item.get("tempo", 100)
+        if isinstance(tempo_value, bool) or not isinstance(tempo_value, (int, float)) or not 30 <= float(tempo_value) <= 240:
+            raise HTTPException(status_code=422, detail="Tempo-ul unei piese din repertoriu trebuie să fie între 30 și 240 BPM.")
+        source_name = item.get("sourceName", "")
+        if not isinstance(source_name, str) or len(source_name) > 240:
+            raise HTTPException(status_code=422, detail="Numele sursei din repertoriu este invalid.")
+        sanitized.append({
+            "id": item_id,
+            "scoreId": score_id,
+            "title": title.strip(),
+            "sourceName": source_name,
+            "tempo": float(tempo_value),
+        })
+
+    active_id = payload.active_setlist_id
+    if active_id not in seen_ids:
+        active_id = sanitized[0]["id"] if sanitized else None
+    document = {
+        "setlist": sanitized,
+        "active_setlist_id": active_id,
+        "auto_advance": bool(payload.auto_advance),
+    }
+    encoded = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Setlist-ul depășește limita de 1 MB.")
+
+    settings_path = DATA_ROOT / ".concert-settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = settings_path.with_suffix(".tmp")
+    temporary_path.write_text(encoded, encoding="utf-8")
+    temporary_path.replace(settings_path)
+    return {"configured": True, **document}
+
+
+@app.get("/api/auth/session")
+def online_auth_session(request: Request) -> dict:
+    required = _online_login_required()
+    password, secret = _online_auth_secrets()
+    return {
+        "authenticated": _valid_online_session(request),
+        "login_required": required,
+        "configured": (not required) or bool(password and secret),
+    }
+
+
+@app.post("/api/auth/login")
+def online_auth_login(payload: OnlineLoginRequest, request: Request):
+    if not _online_login_required():
+        return {"authenticated": True, "login_required": False}
+    expected, secret = _online_auth_secrets()
+    if not expected or not secret:
+        raise HTTPException(status_code=503, detail="Autentificarea cloud nu este configurată complet.")
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = _login_allowed(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Prea multe încercări de autentificare. Încearcă din nou peste 15 minute.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if not hmac.compare_digest(payload.password, expected):
+        _record_login_failure(client_ip)
+        raise HTTPException(status_code=401, detail="Parola nu este corectă.")
+    with _login_lock:
+        _login_attempts.pop(client_ip, None)
+    response = JSONResponse({"authenticated": True, "login_required": True})
+    response.set_cookie(
+        ONLINE_SESSION_COOKIE,
+        _make_online_session_token(),
+        max_age=ONLINE_SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=True,
+        samesite="strict",
+        path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/auth/logout")
+def online_auth_logout():
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie(
+        ONLINE_SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict"
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 def _save_score_record(score_id: str, record: ScoreRecord) -> None:
     """Persist only local relative paths and score metadata so setlists survive restarts."""
@@ -107,7 +474,7 @@ def get_score(score_id: str) -> ScoreRecord:
         raise HTTPException(status_code=404, detail="Partitură inexistentă.") from exc
     metadata_path = folder / "score-record.json"
     if not metadata_path.is_file():
-        raise HTTPException(status_code=404, detail="Partitura nu este salvată local. Import-o din nou.")
+        raise HTTPException(status_code=404, detail="Partitura nu mai este disponibilă în biblioteca cloud. Încarc-o din nou.")
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         relative = metadata.get("musicxml_path")
@@ -151,6 +518,28 @@ def _validate_voice_volumes(value: object, available_voices: set[str]) -> dict[s
         result[voice_name] = level
     return result
 
+def _storage_disclosure() -> dict[str, str]:
+    """Describe where the app processes and stores exports in this deployment."""
+    if os.environ.get("MIDI_MP4_DEPLOYMENT_MODE", "").strip().casefold() == "online":
+        return {
+            "mode": "cloud",
+            "privacy": (
+                "Uploaded to and processed/stored in the private cloud workspace configured "
+                "for this MIDI-MP4 deployment. Files are kept on its persistent volume; "
+                "the workspace operator controls access and deletion."
+            ),
+            "generated_label": "Generat și stocat în spațiul cloud privat al instanței MIDI-MP4.",
+        }
+    return {
+        "mode": "instance",
+        "privacy": (
+            "Generated on the MIDI-MP4 instance running the app; MIDI-MP4 does not send "
+            "source scores or vocal WAVs to a third-party cloud service."
+        ),
+        "generated_label": "Generat pe instanța care rulează MIDI-MP4.",
+    }
+
+
 def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution: str,
                           include_videos: bool, volume_by_voice: dict[str, int]) -> Path:
     """Build an offline ZIP with per-voice audio, MIDI, score, annotations and QA report."""
@@ -171,11 +560,13 @@ def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution:
     package_path = exports_dir / f"{safe_title}-rehearsal-pack.zip"
     build_dir = record.directory / ("pack-work-" + uuid.uuid4().hex)
     build_dir.mkdir(parents=False, exist_ok=False)
+    storage_notice = _storage_disclosure()
     manifest = {
         "title": score.title, "source_name": record.original_name,
         "reference_bpm": float(reference_bpm), "voices": voices,
         "include_videos": include_videos, "files": [],
-        "privacy": "Generated locally; source scores are not uploaded to a cloud service.",
+        "storage_mode": storage_notice["mode"],
+        "privacy": storage_notice["privacy"],
     }
     try:
         analysis = analyze_score(score)
@@ -293,7 +684,7 @@ def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution:
                 "Stem-uri vocale WAV importate: " + (", ".join(imported_vocal_stems) or "niciunul") + ".",
                 "Vocile cu stem importat folosesc înregistrarea WAV; partidele fără stem folosesc sintetizatorul local.",
                 "Verifică analysis/preflight.json; alertele sunt orientative și nu modifică partitura.",
-                "Generat local.",
+                storage_notice["generated_label"],
             ]
             archive.writestr("README.txt", "\n".join(guide))
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -342,6 +733,7 @@ def _build_voice_video_pack(
     work_dir = archive_path.parent / (".voice-videos-" + uuid.uuid4().hex)
     work_dir.mkdir(parents=False, exist_ok=False)
 
+    storage_notice = _storage_disclosure()
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "title": score.title,
@@ -354,7 +746,8 @@ def _build_voice_video_pack(
             "imported_singing_wav": "Voce cântată importată din OpenUtau/DiffSinger sau alt renderer vocal.",
             "instrumental_synth_fallback": "Nu există un WAV cântat valid pentru această voce; audio-ul folosește synth-ul instrumental local.",
         },
-        "privacy": "Generated locally. Score files and vocal WAVs are not uploaded to a cloud service.",
+        "storage_mode": storage_notice["mode"],
+        "privacy": storage_notice["privacy"],
     }
 
     try:
@@ -419,7 +812,7 @@ def _build_voice_video_pack(
                     "Dacă există un WAV cântat importat și valid, acesta este folosit.",
                     "Dacă nu există un WAV cântat pentru voce, audio-ul este synth instrumental, nu voce umană.",
                     "Verifică manifest.json pentru sursa audio folosită de fiecare videoclip.",
-                    "Fișierele au fost generate local.",
+                    storage_notice["generated_label"],
                 ]),
             )
         return archive_path
@@ -486,6 +879,12 @@ def _run_voice_video_pack_job(job_id: str, score_id: str, options: dict[str, Any
             "error": str(exc)[:1000],
         })
 
+
+
+    try:
+        _persist_job_result(voice_video_jobs, job_id)
+    except Exception as exc:
+        print(f"[midi-mp4] Could not persist voice-video export job: {exc}", flush=True)
 
 def _commit_generated_vocal_stems(
     record: ScoreRecord,
@@ -719,6 +1118,12 @@ def _run_romanian_vocal_job(job_id: str, score_id: str, options: dict[str, Any])
 
 
 
+
+    try:
+        _persist_job_result(romanian_vocal_jobs, job_id)
+    except Exception as exc:
+        print(f"[midi-mp4] Could not persist DiffSinger job: {exc}", flush=True)
+
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
@@ -734,12 +1139,261 @@ def osmd_vendor() -> FileResponse:
         raise HTTPException(status_code=503, detail="Lipsește pachetul local OSMD. Rulează npm install în folderul proiectului și reîncarcă pagina.")
     return FileResponse(found, media_type="text/javascript")
 
+
+@app.get("/api/voicebanks")
+def list_cloud_voicebanks() -> dict:
+    status = openutau_api_status()
+    return {
+        "available": bool(status.get("available")),
+        "reachable": bool(status.get("reachable")),
+        "singers": status.get("singers", []),
+        "message": status.get("message", "Motorul DiffSinger cloud nu este disponibil."),
+    }
+
+
+class VoicebankUploadStartRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=180)
+    size_bytes: int = Field(gt=0, le=MAX_VOICEBANK_ARCHIVE_BYTES)
+
+
+def _voicebank_upload_session(upload_id: str) -> Path:
+    try:
+        normalized = uuid.UUID(upload_id).hex
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=404, detail="ID de upload invalid.") from exc
+    if normalized != upload_id.casefold():
+        raise HTTPException(status_code=404, detail="ID de upload invalid.")
+    root = (VOICEBANK_UPLOAD_ROOT / normalized).resolve()
+    try:
+        root.relative_to(VOICEBANK_UPLOAD_ROOT.resolve())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Sesiune de upload invalidă.") from exc
+    return root
+
+
+@app.post("/api/voicebanks/upload/start", status_code=201)
+def start_cloud_voicebank_upload(payload: VoicebankUploadStartRequest) -> dict:
+    if Path(payload.filename).suffix.casefold() != ".zip":
+        raise HTTPException(status_code=415, detail="Voicebank-ul trebuie încărcat ca arhivă .zip.")
+    if not callable(getattr(app.state, "openutau_restart", None)):
+        raise HTTPException(status_code=503, detail="Serviciul de voicebank cloud nu este configurat.")
+    VOICEBANK_UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    stale_before = time.time() - 24 * 60 * 60
+    for folder in VOICEBANK_UPLOAD_ROOT.iterdir():
+        try:
+            if folder.is_dir() and folder.stat().st_mtime < stale_before:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+    upload_id = uuid.uuid4().hex
+    session_root = _voicebank_upload_session(upload_id)
+    session_root.mkdir(parents=True, exist_ok=False)
+    chunk_count = (payload.size_bytes + VOICEBANK_CHUNK_BYTES - 1) // VOICEBANK_CHUNK_BYTES
+    (session_root / "manifest.json").write_text(json.dumps({
+        "filename": Path(payload.filename).name,
+        "size_bytes": int(payload.size_bytes),
+        "chunk_size": VOICEBANK_CHUNK_BYTES,
+        "chunk_count": chunk_count,
+        "created_at": int(time.time()),
+    }, ensure_ascii=False), encoding="utf-8")
+    return {"upload_id": upload_id, "chunk_size": VOICEBANK_CHUNK_BYTES, "chunk_count": chunk_count}
+
+
+@app.put("/api/voicebanks/upload/{upload_id}/chunks/{chunk_index}")
+async def upload_cloud_voicebank_chunk(upload_id: str, chunk_index: int, request: Request) -> dict:
+    session_root = _voicebank_upload_session(upload_id)
+    manifest_path = session_root / "manifest.json"
+    if not manifest_path.is_file():
+        raise HTTPException(status_code=404, detail="Sesiunea de upload nu există sau a expirat.")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=410, detail="Sesiunea de upload este coruptă.") from exc
+    count = int(manifest["chunk_count"])
+    if chunk_index < 0 or chunk_index >= count:
+        raise HTTPException(status_code=416, detail="Indice de fragment în afara intervalului.")
+    expected = min(
+        int(manifest["chunk_size"]),
+        int(manifest["size_bytes"]) - chunk_index * int(manifest["chunk_size"]),
+    )
+    temporary = session_root / f".chunk-{chunk_index:06d}.tmp"
+    destination = session_root / f"chunk-{chunk_index:06d}.bin"
+    actual = 0
+    try:
+        with temporary.open("wb") as output:
+            async for data in request.stream():
+                if not data:
+                    continue
+                actual += len(data)
+                if actual > expected:
+                    raise HTTPException(status_code=413, detail="Fragmentul depășește dimensiunea așteptată.")
+                output.write(data)
+        if actual != expected:
+            raise HTTPException(status_code=422, detail="Fragment incomplet. Reîncarcă acest fragment.")
+        temporary.replace(destination)
+        return {"uploaded": True, "chunk_index": chunk_index, "bytes": actual}
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+async def _install_cloud_voicebank_archive(archive_path: Path, staging_root: Path) -> dict:
+    restart = getattr(app.state, "openutau_restart", None)
+    if not callable(restart):
+        raise HTTPException(status_code=503, detail="Serviciul de voicebank cloud nu este configurat.")
+    xdg_root = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))).expanduser()
+    singers_root = xdg_root / "OpenUtau" / "Singers"
+    extract_root = staging_root / "extracted"
+    extract_root.mkdir(parents=True, exist_ok=False)
+    seen_paths: set[str] = set()
+    total_unpacked = 0
+    actual_unpacked_total = 0
+    try:
+        archive = zipfile.ZipFile(archive_path, "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise HTTPException(status_code=422, detail="Fișierul nu este un ZIP valid.") from exc
+    with archive:
+        members = archive.infolist()
+        if len(members) > MAX_VOICEBANK_FILES:
+            raise HTTPException(status_code=413, detail="Arhiva conține prea multe fișiere.")
+        for member in members:
+            relative = PurePosixPath(member.filename.replace("\\", "/"))
+            if relative.is_absolute() or not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+                raise HTTPException(status_code=422, detail="Arhiva conține o cale de fișier nesigură.")
+            if any(":" in part for part in relative.parts):
+                raise HTTPException(status_code=422, detail="Arhiva conține o cale de fișier invalidă.")
+            normalized = relative.as_posix().casefold()
+            if normalized in seen_paths:
+                raise HTTPException(status_code=422, detail="Arhiva conține căi duplicate.")
+            seen_paths.add(normalized)
+            mode = (member.external_attr >> 16) & 0xFFFF
+            if stat.S_ISLNK(mode):
+                raise HTTPException(status_code=422, detail="Arhiva nu poate conține linkuri simbolice.")
+            if member.is_dir():
+                (extract_root / Path(*relative.parts)).mkdir(parents=True, exist_ok=True)
+                continue
+            total_unpacked += max(0, int(member.file_size))
+            if member.file_size > 1024**3 or total_unpacked > MAX_VOICEBANK_UNPACKED_BYTES:
+                raise HTTPException(status_code=413, detail="Fișierele extrase depășesc limita de 4 GB.")
+            target = extract_root.joinpath(*relative.parts)
+            target.resolve().relative_to(extract_root.resolve())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            actual_size = 0
+            with archive.open(member, "r") as source, target.open("wb") as destination:
+                while True:
+                    data = source.read(1024 * 1024)
+                    if not data:
+                        break
+                    actual_size += len(data)
+                    actual_unpacked_total += len(data)
+                    if actual_size > 1024**3 or actual_unpacked_total > MAX_VOICEBANK_UNPACKED_BYTES:
+                        raise HTTPException(status_code=413, detail="Fișierele extrase depășesc limita de 4 GB.")
+                    destination.write(data)
+            if actual_size != member.file_size:
+                raise HTTPException(status_code=422, detail="Arhiva ZIP este incompletă sau coruptă.")
+
+    bank_dirs = set()
+    for pattern in ("character.txt", "character.yaml"):
+        for character_file in extract_root.rglob(pattern):
+            bank_dir = character_file.parent
+            if (bank_dir / "dsconfig.yaml").is_file() and (bank_dir / "dsdur" / "dsconfig.yaml").is_file():
+                bank_dirs.add(bank_dir)
+    if not bank_dirs:
+        raise HTTPException(
+            status_code=422,
+            detail="Nu am găsit un voicebank DiffSinger valid: sunt necesare character.txt/.yaml, dsconfig.yaml și dsdur/dsconfig.yaml.",
+        )
+    singers_root.mkdir(parents=True, exist_ok=True)
+    installed_root = singers_root / ("midi-mp4-" + uuid.uuid4().hex[:12])
+    os.replace(extract_root, installed_root)
+    await run_in_threadpool(restart)
+    status = await run_in_threadpool(openutau_api_status)
+    return {
+        "installed": True,
+        "voicebank_count": len(bank_dirs),
+        "singers": status.get("singers", []),
+        "available": bool(status.get("available")),
+        "message": (
+            f"Au fost instalate {len(bank_dirs)} voicebank-uri DiffSinger în cloud."
+            if status.get("available")
+            else "Arhiva a fost instalată, dar motorul nu a confirmat încă voicebank-urile. Verifică logurile serviciului cloud."
+        ),
+    }
+
+
+@app.post("/api/voicebanks/upload/{upload_id}/complete", status_code=201)
+async def complete_cloud_voicebank_upload(upload_id: str) -> dict:
+    session_root = _voicebank_upload_session(upload_id)
+    manifest_path = session_root / "manifest.json"
+    if not manifest_path.is_file():
+        raise HTTPException(status_code=404, detail="Sesiunea de upload nu există sau a expirat.")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=410, detail="Sesiunea de upload este coruptă.") from exc
+    archive_path = session_root / "complete.zip"
+    expected_size = int(manifest["size_bytes"])
+    try:
+        total = 0
+        with archive_path.open("wb") as output:
+            for index in range(int(manifest["chunk_count"])):
+                source_path = session_root / f"chunk-{index:06d}.bin"
+                if not source_path.is_file():
+                    raise HTTPException(status_code=409, detail=f"Lipsește fragmentul {index + 1}.")
+                with source_path.open("rb") as source:
+                    while True:
+                        data = source.read(1024 * 1024)
+                        if not data:
+                            break
+                        total += len(data)
+                        if total > expected_size:
+                            raise HTTPException(status_code=422, detail="Fragmentele depășesc dimensiunea declarată.")
+                        output.write(data)
+        if total != expected_size:
+            raise HTTPException(status_code=422, detail="Dimensiunea arhivei reconstruite nu corespunde uploadului.")
+        return await _install_cloud_voicebank_archive(archive_path, session_root)
+    finally:
+        shutil.rmtree(session_root, ignore_errors=True)
+
+
+@app.post("/api/voicebanks/upload", status_code=201)
+async def upload_cloud_voicebank(file: UploadFile = File(...)) -> dict:
+    """Compatibility endpoint for smaller direct ZIP uploads."""
+    filename = Path(file.filename or "voicebank.zip").name
+    if Path(filename).suffix.casefold() != ".zip":
+        await file.close()
+        raise HTTPException(status_code=415, detail="Voicebank-ul trebuie încărcat ca arhivă .zip.")
+    staging_root = Path(tempfile.mkdtemp(prefix=".voicebank-upload-", dir=DATA_ROOT))
+    archive_path = staging_root / "upload.zip"
+    try:
+        total = 0
+        with archive_path.open("wb") as output:
+            while True:
+                data = await file.read(1024 * 1024)
+                if not data:
+                    break
+                total += len(data)
+                if total > MAX_VOICEBANK_ARCHIVE_BYTES:
+                    raise HTTPException(status_code=413, detail="Arhiva depășește limita de 2 GB.")
+                output.write(data)
+        if total == 0:
+            raise HTTPException(status_code=422, detail="Arhiva încărcată este goală.")
+        return await _install_cloud_voicebank_archive(archive_path, staging_root)
+    except HTTPException:
+        raise
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=422, detail="Nu am putut instala arhiva voicebank: " + str(exc)[:400]) from exc
+    finally:
+        await file.close()
+        shutil.rmtree(staging_root, ignore_errors=True)
+
+
 @app.get("/api/health")
 def health() -> dict:
     dependencies = video_dependencies()
     return {
         "status": "ok",
-        "mode": "local-only",
+        "mode": "online" if os.environ.get("MIDI_MP4_DEPLOYMENT_MODE") == "online" else "local-only",
+        "login_required": _online_login_required(),
         "musescore_cli": find_musescore() is not None,
         "omr": omr_status(ROOT),
         "scan_import_available": bool(omr_status(ROOT).get("available")),
@@ -831,7 +1485,7 @@ def _run_video_job(job_id: str, score_id: str, options: dict) -> None:
         return
     job["status"] = "running"
     job["progress"] = 0.01
-    job["message"] = "Pornesc exportul local."
+    job["message"] = "Pornesc exportul video în cloud."
     work_dir: Path | None = None
     try:
         record = get_score(score_id)
@@ -887,6 +1541,12 @@ def _run_video_job(job_id: str, score_id: str, options: dict) -> None:
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+
+    try:
+        _persist_job_result(video_jobs, job_id)
+    except Exception as exc:
+        print(f"[midi-mp4] Could not persist video export job: {exc}", flush=True)
+
 @app.post("/api/scores/{score_id}/video-jobs", status_code=202)
 def start_video_job(score_id: str, request: VideoExportRequest, background_tasks: BackgroundTasks) -> dict:
     record = get_score(score_id)
@@ -923,7 +1583,7 @@ def start_video_job(score_id: str, request: VideoExportRequest, background_tasks
 
 @app.get("/api/video-jobs/{job_id}")
 def video_job_status(job_id: str) -> dict:
-    job = video_jobs.get(job_id)
+    job = _get_job_result(video_jobs, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job video inexistent în sesiunea curentă.")
     result = {key: value for key, value in job.items() if key not in {"path", "error"}}
@@ -936,7 +1596,7 @@ def video_job_status(job_id: str) -> dict:
 
 @app.get("/api/video-jobs/{job_id}/download")
 def download_video_job(job_id: str) -> FileResponse:
-    job = video_jobs.get(job_id)
+    job = _get_job_result(video_jobs, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job video inexistent în sesiunea curentă.")
     if job.get("status") != "completed" or not job.get("path"):
@@ -1483,7 +2143,7 @@ def create_voice_video_pack(
 
 @app.get("/api/voice-video-jobs/{job_id}")
 def voice_video_job_status(job_id: str) -> dict:
-    job = voice_video_jobs.get(job_id)
+    job = _get_job_result(voice_video_jobs, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Jobul video pe voci nu există în sesiunea curentă.")
     result = {
@@ -1499,7 +2159,7 @@ def voice_video_job_status(job_id: str) -> dict:
 
 @app.get("/api/voice-video-jobs/{job_id}/download")
 def download_voice_video_job(job_id: str) -> FileResponse:
-    job = voice_video_jobs.get(job_id)
+    job = _get_job_result(voice_video_jobs, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Jobul video pe voci nu există în sesiunea curentă.")
     if job.get("status") != "completed" or not job.get("path"):
@@ -2218,7 +2878,7 @@ def start_romanian_vocal_render(
 
 @app.get("/api/romanian-vocal-jobs/{job_id}")
 def romanian_vocal_job_status(job_id: str) -> dict:
-    job = romanian_vocal_jobs.get(job_id)
+    job = _get_job_result(romanian_vocal_jobs, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Jobul de randare vocală nu există în sesiunea curentă.")
     result = {key: value for key, value in job.items() if key != "error"}
@@ -2645,7 +3305,7 @@ async def download_audio_pack(
         shutil.rmtree(temporary_dir, ignore_errors=True)
         raise HTTPException(
             status_code=500,
-            detail="Nu am putut genera pachetul audio local: " + str(exc)[:500],
+            detail="Nu am putut genera pachetul audio din cloud: " + str(exc)[:500],
         ) from exc
 
     return FileResponse(
@@ -2773,6 +3433,43 @@ def delete_score(score_id: str) -> dict:
         raise HTTPException(status_code=409, detail="Partitura are un export video în curs. Așteaptă să se termine.")
     scores.pop(score_id, None)
     shutil.rmtree(record.directory, ignore_errors=True)
+
+    # Remove deleted scores from the cloud-synced concert setlist so users
+    # never keep broken references when they open the workspace on another device.
+    settings_path = DATA_ROOT / ".concert-settings.json"
+    if settings_path.is_file():
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(settings, dict):
+                items = settings.get("setlist", [])
+                if isinstance(items, list):
+                    remaining = [
+                        item for item in items
+                        if not isinstance(item, dict) or item.get("scoreId") != score_id
+                    ]
+                    if not remaining:
+                        # No concert schedule remains. Remove the empty global
+                        # preference file instead of keeping a stale workspace artifact.
+                        settings_path.unlink(missing_ok=True)
+                        settings_path.with_suffix(".tmp").unlink(missing_ok=True)
+                    else:
+                        settings["setlist"] = remaining
+                        valid_ids = {
+                            item.get("id") for item in remaining
+                            if isinstance(item, dict) and isinstance(item.get("id"), str)
+                        }
+                        if settings.get("active_setlist_id") not in valid_ids:
+                            settings["active_setlist_id"] = next(iter(valid_ids), None)
+                        temporary = settings_path.with_suffix(".tmp")
+                        temporary.write_text(
+                            json.dumps(settings, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                        temporary.replace(settings_path)
+        except (OSError, json.JSONDecodeError):
+            # Score deletion should not be blocked by a damaged preference file.
+            print("[midi-mp4] Could not prune deleted score from cloud concert setlist.", flush=True)
+
     return {"deleted": True, "score_id": score_id}
 
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")

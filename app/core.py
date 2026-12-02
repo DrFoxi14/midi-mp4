@@ -124,15 +124,20 @@ def _prepare_musicxml(source: Path, work_dir: Path) -> Path:
             )
         target = work_dir / f"{source.stem}-converted.musicxml"
         try:
+            conversion_env = os.environ.copy()
+            conversion_env.setdefault("QT_QPA_PLATFORM", "offscreen")
+            conversion_env.setdefault("HOME", str(work_dir / ".musescore-home"))
+            Path(conversion_env["HOME"]).mkdir(parents=True, exist_ok=True)
             completed = subprocess.run(
                 [binary, "-o", str(target), str(source)],
                 check=False,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=180,
+                env=conversion_env,
             )
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("Conversia MuseScore a depășit 120 de secunde.") from exc
+            raise ValueError("Conversia MuseScore a depășit 180 de secunde.") from exc
         # MuseScore on macOS can emit crash-handler warnings or exit non-zero
         # after writing the export. Judge conversion by the actual output file;
         # parse_score() will validate the MusicXML contents immediately afterward.

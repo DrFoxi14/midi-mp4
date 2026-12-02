@@ -110,7 +110,15 @@ def test_concert_mode_auto_advances_to_next_setlist_item(tmp_path: Path):
 
             auto_next = page.locator("#concert-auto-next")
             auto_next.check()
+            page.wait_for_function(
+                "() => fetch('/api/user-settings/concert').then(r => r.json()).then(settings => settings.auto_advance === true)",
+                timeout=15_000,
+            )
             page.reload(wait_until="domcontentloaded")
+            page.wait_for_function(
+                "() => document.querySelector('#concert-auto-next')?.checked === true",
+                timeout=15_000,
+            )
             assert page.locator("#concert-auto-next").is_checked()
             page.wait_for_function(
                 "() => document.querySelectorAll('#concert-setlist .setlist-item').length === 3",

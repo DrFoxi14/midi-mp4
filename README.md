@@ -1,32 +1,28 @@
-# MIDI-MP4 — local SATB workstation
+# MIDI-MP4 — Online SATB workstation
 
-Local-first workstation for importing SATB scores, inspecting notation, generating separate MIDI tracks, previewing parts with a local synthesizer, and rendering synchronized score videos.
+Browser-first SATB workstation for importing scores, inspecting notation, generating separate MIDI tracks, rendering Romanian DiffSinger vocals and exporting synchronized score videos in the cloud.
 
-**Status: active beta, not production-certified.** MIDI generation, the local browser interface, a synthetic piano-like preview, and a first video-rendering pipeline are implemented. Broad validation on real SATB scores and faithful preservation of MuseScore's original engraving are still outstanding.
+**Cloud deployment status: browser studio published; cardless online rendering is in development.** The app must not require a credit card, subscription, paid trial or billing activation. The previous Modal deployment path has been removed. The target design uses GitHub's free standard runners on this public repository for temporary CPU rendering, with Cloudflare Workers/KV Free as a lightweight job coordinator. The runner is not an always-on server; jobs start on demand, use CPU-only DiffSinger, and results are temporary. The full cardless upload, encryption, orchestration and download workflow is not yet implemented or production-ready.
 
 ## Privacy model
 
-- Score files and generated media stay on the machine running the application.
-- Normal score-processing and video-rendering jobs do not call cloud APIs or upload scores to an external server.
-- The web server binds to `127.0.0.1` by default. Do not expose this development server to a public interface.
-- Initial installation downloads open-source packages. Chromium must also be installed for local geometry calculation.
-- No SQL database or external GPU renderer is required. Score files, vocal stems, temporary render assets and exports stay in local application storage.
+- Raw score files must never be committed to this public repository or placed in public build artifacts. The planned job transport uses browser-side encryption, temporary chunk storage in Workers KV, and encrypted result artifacts.
+- The Worker is only an authenticated coordinator; all score conversion, DiffSinger, audio and video processing runs on the ephemeral GitHub-hosted runner.
+- No R2, Modal, paid GPU, paid plan, paid container or billing activation is part of the target design.
+- Voicebanks are supplied by the workspace owner under licenses that permit the intended use; this repository does not redistribute voicebanks or model weights.
+- The public repository requires end-to-end encryption for job inputs and outputs. The implementation and security tests are still outstanding; do not use it for private scores until those checks pass.
 
-## Rendering architecture
+## Cardless cloud rendering architecture
 
-The selected deployment is laptop-first. The Python API, score processing, DiffSinger project preparation, audio mix and FFmpeg video export run locally. Persistent score metadata is stored as small JSON files beside the local score assets; large media stays on disk. See [docs/LOCAL_RENDERING_ARCHITECTURE.md](docs/LOCAL_RENDERING_ARCHITECTURE.md).
+The previous Modal + persistent-volume design is discontinued. The replacement design is documented in [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md): GitHub's standard public runners perform temporary CPU rendering, while a Cloudflare Worker and Workers KV Free coordinate encrypted jobs. This is an on-demand job runner, not a persistent web server.
 
-The notation video uses Verovio/SVG for engraving and note geometry, Pillow for frame composition, and FFmpeg for encoding. Frames are streamed one at a time. Three.js is intentionally not used for sheet-music rendering: it is a 3D/WebGL engine, not a MusicXML engraving engine, and it does not reduce database memory.
+The older local launch scripts and [local rendering notes](docs/LOCAL_RENDERING_ARCHITECTURE.md) are retained for contributors and regression testing; they are not required for hosted use.
 
-## Requirements
+## Hosted use
 
-- Python 3.11+
-- Node.js/npm (local score display renderer)
-- FFmpeg with `libx264` and AAC encoder support (video export); `libmp3lame` for MP3 exports
-- Playwright's local Chromium browser (video export)
-- MuseScore 4 CLI (optional; necessary for direct `.mscz` import)
+The published GitHub Pages Browser Studio is available at [drfoxi14.github.io/midi-mp4](https://drfoxi14.github.io/midi-mp4/). It currently runs the browser-only MusicXML workflow; it does not yet invoke the hosted DiffSinger/video job runner. The cardless job pipeline is still being implemented. No card or paid subscription should be added to enable it.
 
-## Install and update on macOS (easy mode)
+## Local development for contributors only (not required for hosted use)
 
 **Recommended: use Git so updating later is one command.** Open Terminal and paste this block once. It clones the current development branch into `~/midi-mp4`, then launches the app:
 
@@ -229,8 +225,8 @@ GitHub Actions builds this static client. The site address is `https://drfoxi14.
 
 
 
-## Hosted API deployment
+## Remote cloud processing status
 
-The FastAPI workstation in this branch is local-first and currently does **not** implement the shared access-key middleware used by the earlier Render test configuration. Do not deploy this API publicly or expose its port on a network. The Render/Docker deployment files are intentionally omitted until authentication is implemented and verified end-to-end.
+The published GitHub Pages Browser Studio remains static and browser-only. No paid hosted service is used or planned. The free GitHub Actions runner is used only to validate a fixed public demo score by building the CPU runtime, rendering four MP4 files and publishing a one-day test artifact. It is not a public upload service. If the output is accepted, the intended full renderer will move to the user's MacBook, keeping scores and voicebanks local. See [the free-proof and Mac-runtime plan](docs/CLOUD_DEPLOYMENT.md).
 
 The static Browser Studio can still be published independently through GitHub Pages. It does not call the FastAPI backend and processes the supported MusicXML workflow inside the browser.
