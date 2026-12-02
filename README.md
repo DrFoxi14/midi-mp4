@@ -114,7 +114,7 @@ The Romanian grapheme-to-phoneme pass is deterministic and rule-based. When a se
 
 MIDI-MP4 can render each generated SATB USTX part to a separate PCM WAV through the companion **OpenUtau Core API**. When the local service is running and female/male DiffSinger banks are selected, the final **Generează voci umane + toate videoclipurile** action checks the existing stems and automatically renders any missing, stale or wrong-tempo voices before creating the four separate videos. Existing valid WAVs are preserved. You can also use **Generează automat vocile WAV** on its own; MIDI-MP4 renders each required track, validates the WAVs and imports the vocal stems atomically.
 
-The companion API is a separate project and is not bundled into this repository. It requires the .NET 8 SDK, the OpenUtau Core submodule, the same local DiffSinger voicebanks, and the required DiffSinger renderers/vocoders. One way to prepare it is:
+The companion API is a separate project and is not bundled into this repository. It currently targets .NET 8, so it requires the .NET 8 SDK and ASP.NET Core 8 runtime, the OpenUtau Core submodule, the same local DiffSinger voicebanks, and the required DiffSinger renderers/vocoders. On macOS with Homebrew, install the matching SDK with `brew install --cask dotnet-sdk@8`. .NET 8 is out of support as of November 10, 2026; the companion API should be upgraded to a supported target framework before any network-facing deployment. The launcher binds to `127.0.0.1` only. One way to prepare it is:
 
 ~~~bash
 chmod +x ./run-openutau-api.command
@@ -127,8 +127,7 @@ Optional environment variables for the MIDI-MP4 process:
 
 ~~~bash
 export MIDI_MP4_OPENUTAU_API_URL="http://127.0.0.1:5040"
-# The launcher listens on loopback by default. Change only when needed:
-export OPENUTAU_API_BIND_URL="http://127.0.0.1:5040"
+# The companion service always binds to 127.0.0.1:5040.
 # Only if the companion API has authentication enabled:
 export MIDI_MP4_OPENUTAU_API_KEY="your-local-api-key"
 # Remote hosts are rejected by default. Enable only when you explicitly accept

@@ -4,8 +4,8 @@ set -euo pipefail
 API_DIR="$(printenv MIDI_MP4_OPENUTAU_API_DIR || true)"
 if [[ -z "$API_DIR" ]]; then API_DIR="$HOME/openutau-api"; fi
 
-API_BIND_URL="$(printenv OPENUTAU_API_BIND_URL || true)"
-if [[ -z "$API_BIND_URL" ]]; then API_BIND_URL="http://127.0.0.1:5040"; fi
+# Keep the companion service private to this Mac. Do not bind it to 0.0.0.0.
+API_BIND_URL="http://127.0.0.1:5040"
 
 REPO_URL="https://github.com/stuffed-cat/openutau-api.git"
 API_COMMIT="d495ce6287ce53523d7629258f9c052d9ba06656"
@@ -13,12 +13,19 @@ PROJECT="src/OpenUtau.Api/OpenUtau.Api.csproj"
 
 if ! command -v dotnet >/dev/null 2>&1; then
   echo "Nu găsesc .NET SDK 8. Instalează .NET 8 SDK și rulează din nou acest script."
-  echo "Pe macOS cu Homebrew: brew install --cask dotnet-sdk"
+  echo "Pe macOS cu Homebrew: brew install --cask dotnet-sdk@8"
   exit 1
 fi
 
-if ! dotnet --list-sdks | grep -q '^8\.'; then
+if ! dotnet --list-sdks | grep '^8\.' >/dev/null; then
   echo "Este necesar .NET SDK 8. Instalează-l și rulează din nou."
+  echo "Pe macOS cu Homebrew: brew install --cask dotnet-sdk@8"
+  exit 1
+fi
+
+if ! dotnet --list-runtimes | grep '^Microsoft.AspNetCore.App 8\.' >/dev/null; then
+  echo "Nu găsesc ASP.NET Core Runtime 8. Instalează .NET SDK 8 complet și rulează din nou."
+  echo "Pe macOS cu Homebrew: brew install --cask dotnet-sdk@8"
   exit 1
 fi
 
