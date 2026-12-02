@@ -1,6 +1,23 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    const response = await nativeFetch(...args);
+    let requestPath = "";
+    try {
+      const rawUrl = args[0] instanceof Request ? args[0].url : String(args[0]);
+      requestPath = new URL(rawUrl, window.location.href).pathname;
+    } catch (_err) {}
+    if (response.status === 401 && requestPath.startsWith("/api/")
+        && !["/api/auth/session", "/api/auth/login", "/api/auth/logout"].includes(requestPath)) {
+      const gate = document.getElementById("online-login-gate");
+      const status = document.getElementById("online-login-status");
+      if (gate) gate.hidden = false;
+      if (status) status.textContent = "Sesiunea a expirat. Introdu parola pentru a continua.";
+    }
+    return response;
+  };
   const state = { scoreId: null, score: null, vocalProjectId: null, romanianVocalJobId: null, romanianVocalPreparing: false, voiceVideoPreparing: false, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
@@ -10,9 +27,9 @@
 
   function updatePianoStatus(piano) {
     piano = piano || {backend: "synthesized", message: "Se folosește sintetizarea offline."};
-    const label = piano.sample_piano_available ? "SoundFont" : (piano.backend === "synthesized" ? "Synth local" : "De verificat");
+    const label = piano.sample_piano_available ? "SoundFont" : (piano.backend === "synthesized" ? "Synth software" : "De verificat");
     $("piano-backend").textContent = label;
-    $("piano-backend-note").textContent = piano.message || "Audio local: " + piano.backend;
+    $("piano-backend-note").textContent = piano.message || "Audio cloud: " + piano.backend;
     $("piano-backend-note").classList.toggle("sampled-piano", piano.sample_piano_available === true);
   }
 
@@ -40,7 +57,7 @@
     if (videoButton) videoButton.disabled = busy || !canExportVideo();
     const voiceVideoButton = $("export-voice-videos");
     if (voiceVideoButton) voiceVideoButton.disabled = busy || !canExportVideo();
-    uploadStatus.textContent = text || (busy ? "Procesez local…" : "Fișierul rămâne pe acest dispozitiv.");
+    uploadStatus.textContent = text || (busy ? "Procesez în cloud…" : "Fișierul este păstrat în biblioteca cloud.");
   }
   function selectedVoices() {
     return [...document.querySelectorAll(".voice-chip input:checked")].map((i) => i.value);
@@ -56,7 +73,7 @@
     // Reset the input value while keeping the File object; the same file can then be selected again.
     fileInput.value = "";
     clearError();
-    setBusy(true, "Import local: " + file.name);
+    setBusy(true, "Încărcare în cloud: " + file.name);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -70,7 +87,7 @@
       // ancestor gives it a zero-width canvas until a later resize happens.
       $("score-panel").hidden = false;
       await renderScore(result);
-      showAnalysis(result);
+      await showAnalysis(result);
       await loadConductorData(result);
       populateVideoVoiceOptions(result);
       $("export-audio").disabled = false;
@@ -187,7 +204,7 @@
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
   }
-  function showAnalysis(score) {
+  async function showAnalysis(score) {
     $("note-count").textContent = Number(score.note_count || 0).toLocaleString("ro-RO");
     $("tempo-count").textContent = String((score.tempos || []).length);
     $("voice-count").textContent = String((score.voices_found || []).length);
@@ -212,7 +229,7 @@
       label.append(input, document.createTextNode(" " + voice));
       voiceRow.appendChild(label);
     });
-    populateVoiceMixer(score);
+    await populateVoiceMixer(score);
     if (!voiceNames.length) { panel.innerHTML = "<p>Nu am identificat părțile SATB. Verifică denumirile partiturii.</p>"; return; }
     voiceNames.forEach((voice) => {
       const line = document.createElement("div");
@@ -227,6 +244,7 @@
   }
   const MIXER_ROOTS = { base: "voice-mixer", video: "video-voice-mixer", audio: "audio-voice-mixer" };
   const MIXER_STORAGE_PREFIX = "midi-mp4-mixer-levels:";
+  const cloudMixerCache = {base: {}, video: {}, audio: {}};
   let copiedMix = null;
   let videoMixPreviewRevision = 0;
   let audioMixPreviewRevision = 0;
@@ -236,32 +254,81 @@
     return values;
   }
   function voiceVolumes() { return readMixerValues("voice-mixer"); }
-  function mixerStorageKey(kind, scoreId = state.scoreId) { return scoreId ? MIXER_STORAGE_PREFIX + scoreId + ":" + kind : null; }
-  function persistMixerValues(kind, values, scoreId = state.scoreId) {
-    const key = mixerStorageKey(kind, scoreId);
-    if (key) { try { window.localStorage.setItem(key, JSON.stringify(values)); } catch (_) {} }
+  function mixerStorageKey(kind, scoreId = state.scoreId) {
+    return scoreId ? MIXER_STORAGE_PREFIX + scoreId + ":" + kind : null;
+  }
+  function savedMixerKey(scoreId = state.scoreId) {
+    return scoreId ? MIXER_STORAGE_PREFIX + scoreId : null;
   }
   function readMixerValuesFromStorage(kind, scoreId = state.scoreId) {
     const key = mixerStorageKey(kind, scoreId);
     if (!key) return {};
     try {
-      const raw = window.localStorage.getItem(key);
-      if (raw) { const values = JSON.parse(raw); return values && typeof values === "object" && !Array.isArray(values) ? values : {}; }
-      if (kind === "base") {
-        const old = JSON.parse(window.localStorage.getItem("midi-mp4-mixer-levels:" + scoreId) || "{}");
-        if (old && typeof old === "object" && !Array.isArray(old)) return old;
+      const raw = window.localStorage.getItem(key)
+        || (kind === "base" ? window.localStorage.getItem(savedMixerKey(scoreId)) : null);
+      if (raw) {
+        const values = JSON.parse(raw);
+        return values && typeof values === "object" && !Array.isArray(values) ? values : {};
       }
     } catch (_) {}
     return {};
   }
-  // Preserve the pre-split mixer key for existing saved preferences and compatibility.
-  function savedMixerKey(scoreId = state.scoreId) {
-    return scoreId ? MIXER_STORAGE_PREFIX + scoreId : null;
+  async function persistMixerValues(kind, values, scoreId = state.scoreId) {
+    if (!["base", "video", "audio"].includes(kind)) return false;
+    const accepted = {};
+    for (const [voice, raw] of Object.entries(values || {})) {
+      const level = Number(raw);
+      if (Number.isFinite(level) && level >= 0 && level <= 100) {
+        accepted[voice] = Math.round(level / 5) * 5;
+      }
+    }
+    cloudMixerCache[kind] = accepted;
+    if (!scoreId) return false;
+    try {
+      await jsonRequest("/api/scores/" + encodeURIComponent(scoreId) + "/mixer-settings/" + kind, {
+        method: "PUT",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({values: accepted})
+      });
+      const legacy = mixerStorageKey(kind, scoreId);
+      const old = savedMixerKey(scoreId);
+      try {
+        if (legacy) window.localStorage.removeItem(legacy);
+        if (old) window.localStorage.removeItem(old);
+      } catch (_) {}
+      return true;
+    } catch (err) {
+      const status = kind === "video" ? $("video-mix-status") : kind === "audio" ? $("audio-mix-status") : $("piano-status");
+      if (status) status.textContent = "Nu am putut salva mixul în cloud: " + (err.message || String(err));
+      return false;
+    }
   }
-  function persistVoiceVolumes() {
-    persistMixerValues("base", voiceVolumes());
-    const legacyKey = savedMixerKey();
-    if (legacyKey) { try { window.localStorage.setItem(legacyKey, JSON.stringify(voiceVolumes())); } catch (_) {} }
+  async function populateVoiceMixer(score) {
+    const scoreId = state.scoreId;
+    if (!scoreId) {
+      ["base", "video", "audio"].forEach(kind => { cloudMixerCache[kind] = {}; });
+      ["base", "video", "audio"].forEach(kind => buildVoiceMixer(kind, score, "Mix " + kind));
+      return;
+    }
+    const kinds = ["base", "video", "audio"];
+    const responses = await Promise.all(kinds.map(kind =>
+      jsonRequest("/api/scores/" + encodeURIComponent(scoreId) + "/mixer-settings/" + kind)
+    ));
+    if (state.scoreId !== scoreId) return;
+    for (const kind of kinds) {
+      const response = responses[kinds.indexOf(kind)];
+      const values = response.configured
+        ? (response.values || {})
+        : readMixerValuesFromStorage(kind, scoreId);
+      cloudMixerCache[kind] = values;
+      if (!response.configured && Object.keys(values).length) {
+        await persistMixerValues(kind, values, scoreId);
+      }
+    }
+    if (state.scoreId !== scoreId) return;
+    buildVoiceMixer("base", score, "Mix de bază · Pasul 2");
+    buildVoiceMixer("video", score, "Mix video · independent");
+    buildVoiceMixer("audio", score, "Mix audio · independent");
   }
   function volumeMapFor(kind) { return kind === "base" ? voiceVolumes() : readMixerValues(MIXER_ROOTS[kind]); }
   function mixerButton(label, className, callback) {
@@ -281,7 +348,7 @@
       if (output) output.textContent = value + "%";
       accepted[slider.dataset.voice] = value;
     });
-    persistMixerValues(kind, accepted);
+    void persistMixerValues(kind, accepted);
     if (kind === "video") {
       updateVideoMixExplanation();
       invalidateVideoMixPreview("Nivelurile video s-au schimbat. Ascultă din nou înainte de randare.");
@@ -303,16 +370,11 @@
     status.textContent = "Mix lipit din " + (copiedMix.sourceKind === "base" ? "Pasul 2" : copiedMix.sourceKind === "video" ? "video" : "audio") +
       ". Ajustează procentele aici; celelalte mixere rămân neschimbate.";
   }
-  function populateVoiceMixer(score) {
-    buildVoiceMixer("base", score, "Mix de bază · Pasul 2");
-    buildVoiceMixer("video", score, "Mix video · independent");
-    buildVoiceMixer("audio", score, "Mix audio · independent");
-  }
   function buildVoiceMixer(kind, score, titleText) {
     const root = $(MIXER_ROOTS[kind]);
     if (!root) return;
     const voices = score.voice_order && score.voice_order.length ? score.voice_order : Object.keys(score.part_names || {});
-    const saved = readMixerValuesFromStorage(kind);
+    const saved = cloudMixerCache[kind] || {};
     root.innerHTML = ""; root.hidden = !voices.length;
     if (!voices.length) return;
     const heading = document.createElement("div"); heading.className = "mixer-heading";
@@ -339,13 +401,16 @@
       const level = Object.prototype.hasOwnProperty.call(saved, voice) && Number.isFinite(raw) && raw >= 0 && raw <= 100 ? Math.round(raw / 5) * 5 : 100;
       slider.value = String(level); value.textContent = level + "%"; slider.setAttribute("aria-label", "Volum " + voice + " — " + kind);
       slider.addEventListener("input", () => {
-        value.textContent = slider.value + "%"; const currentValues = readMixerValues(MIXER_ROOTS[kind]); persistMixerValues(kind, currentValues); if (kind === "base") { const legacyKey = savedMixerKey(); if (legacyKey) { try { window.localStorage.setItem(legacyKey, JSON.stringify(currentValues)); } catch (_) {} } }
+        value.textContent = slider.value + "%";
         if (kind === "video") {
           updateVideoMixExplanation();
           invalidateVideoMixPreview("Nivelurile video s-au schimbat. Ascultă din nou mixul înainte de randare.");
         } else if (kind === "audio") {
           invalidateAudioMixPreview("Nivelurile audio s-au schimbat. Ascultă din nou mixul audio înainte de export.");
         }
+      });
+      slider.addEventListener("change", () => {
+        void persistMixerValues(kind, readMixerValues(MIXER_ROOTS[kind]));
       });
       head.append(name, value); label.append(head, slider); root.appendChild(label);
     });
@@ -674,7 +739,7 @@
     }
     $("apply-note-correction").disabled = true;
     $("apply-note-correction").textContent = "Se aplică…";
-    $("correction-status").textContent = "Actualizez MusicXML-ul local și verific că noua partitură poate fi citită din nou…";
+    $("correction-status").textContent = "Actualizez MusicXML-ul din cloud și verific noua versiune…" ;
     try {
       const response = await fetch("/api/scores/" + encodeURIComponent(state.scoreId) + "/notes/" + index, {
         method: "PUT",
@@ -694,10 +759,10 @@
       state.score = data;
       $("score-panel").hidden = false;
       await renderScore(data);
-      showAnalysis(data);
+      await showAnalysis(data);
       await loadConductorData(data);
       $("score-title").textContent = data.title || data.source_name || "Partitură corectată";
-      $("score-meta").textContent = (data.source_name || "Partitură locală") + " · " + data.note_count + " note";
+      $("score-meta").textContent = (data.source_name || "Partitură importată") + " · " + data.note_count + " note";
       const invalidatedVoices = Array.isArray(data.invalidated_vocal_stems) ? data.invalidated_vocal_stems : [];
       $("correction-status").textContent = "Corectură salvată: "
         + (data.correction?.old_note || "nota anterioară") + " → "
@@ -947,7 +1012,7 @@
     $("run-intonation").textContent = "Se analizează…";
     $("intonation-summary").hidden = true;
     $("intonation-results").innerHTML = "";
-    $("intonation-status").textContent = "Analizez local înălțimile notei și le aliniez la tempo-ul selectat. Fișierul nu este trimis la un serviciu extern.";
+    $("intonation-status").textContent = "Analizez în cloud înălțimile notei și le aliniez la tempo-ul selectat.";
     try {
       const params = new URLSearchParams({
         voice: $("intonation-voice").value,
@@ -986,7 +1051,7 @@
       });
       state.annotations = result.annotations || [];
       renderAnnotations();
-      $("annotation-status").textContent = "Salvat local · " + state.annotations.length + " adnotări.";
+      $("annotation-status").textContent = "Salvat în cloud · " + state.annotations.length + " adnotări.";
       return true;
     } catch (err) {
       $("annotation-status").textContent = err.message || String(err);
@@ -1176,7 +1241,7 @@
     const count = $("library-count");
     if (!button || !list || !status || !count) return;
     button.disabled = true;
-    status.textContent = "Citesc biblioteca locală…";
+    status.textContent = "Citesc biblioteca cloud…" ;
     try {
       const result = await jsonRequest("/api/library/scores");
       const saved = Array.isArray(result.scores) ? result.scores : [];
@@ -1223,7 +1288,7 @@
         remove.type = "button";
         remove.textContent = "Șterge";
         remove.addEventListener("click", async () => {
-          if (!window.confirm("Ștergi definitiv „" + (item.title || "partitura") + "” și fișierele ei locale?")) return;
+          if (!window.confirm("Ștergi definitiv „" + (item.title || "partitura") + "” și fișierele din cloud?")) return;
           remove.disabled = true;
           try {
             await jsonRequest("/api/library/scores/" + encodeURIComponent(item.score_id), {method: "DELETE"});
@@ -1236,7 +1301,7 @@
             }
             if (state.setlist.length !== previousCount) saveSetlist();
             await refreshSavedScoreLibrary();
-            status.textContent = "Partitura și fișierele ei locale au fost șterse.";
+            status.textContent = "Partitura și fișierele ei din cloud au fost șterse.";
           } catch (err) {
             status.textContent = err.message || String(err);
           } finally {
@@ -1247,7 +1312,7 @@
         row.append(title, meta, actions);
         list.appendChild(row);
       });
-      status.textContent = "Biblioteca locală actualizată. " + saved.filter(item => item.restorable).length
+      status.textContent = "Biblioteca cloud actualizată. " + saved.filter(item => item.restorable).length
         + " partituri pot fi redeschise.";
     } catch (err) {
       count.textContent = "Bibliotecă indisponibilă";
@@ -1256,7 +1321,7 @@
       error.className = "saved-score-empty";
       error.textContent = err.message || String(err);
       list.appendChild(error);
-      status.textContent = "Nu am putut citi biblioteca locală.";
+      status.textContent = "Nu am putut citi biblioteca cloud.";
     } finally {
       button.disabled = false;
     }
@@ -1272,7 +1337,7 @@
     state.score = result;
     $("score-panel").hidden = false;
     await renderScore(result);
-    showAnalysis(result);
+    await showAnalysis(result);
     await loadConductorData(result);
     populateVideoVoiceOptions(result);
     $("export-audio").disabled = false;
@@ -1288,7 +1353,7 @@
       button.disabled = voice !== "all" && !Object.prototype.hasOwnProperty.call(result.part_names || {}, voice);
     });
     $("score-title").textContent = result.title || result.source_name || "Partitură salvată";
-    $("score-meta").textContent = (result.source_name || "Bibliotecă locală") + " · " + result.note_count + " note";
+    $("score-meta").textContent = (result.source_name || "Bibliotecă cloud") + " · " + result.note_count + " note";
     // Reopening a saved score must activate the same workflow actions as importing
     // a new file. In particular, the real-vocal step is optional, so skipping it
     // to reach the video step must never remain disabled for a loaded score.
@@ -1300,55 +1365,69 @@
     updateWorkflowNav(2);
     updateVideoMixExplanation();
     updateVideoExportAvailability();
-    $("concert-status").textContent = "Partitura salvată a fost redeschisă din biblioteca locală.";
+    $("concert-status").textContent = "Partitura salvată a fost redeschisă din biblioteca cloud.";
     return result;
   }
 
-  function loadSetlist() {
+  async function persistConcertSettings() {
     try {
-      const stored = JSON.parse(window.localStorage.getItem("midi-mp4-concert-setlist") || "[]");
-      state.setlist = Array.isArray(stored) ? stored.filter(item => item && typeof item.title === "string") : [];
-    } catch (_) { state.setlist = []; }
+      await jsonRequest("/api/user-settings/concert", {
+        method: "PUT",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          setlist: state.setlist,
+          active_setlist_id: state.activeSetlistId,
+          auto_advance: $("concert-auto-next").checked
+        })
+      });
+      return true;
+    } catch (err) {
+      $("concert-status").textContent = err.message || "Nu am putut salva repertoriul în cloud.";
+      return false;
+    }
+  }
+
+  async function loadSetlist() {
     try {
-      const savedActiveId = window.localStorage.getItem("midi-mp4-concert-active-id");
-      state.activeSetlistId = state.setlist.some(item => item.id === savedActiveId)
-        ? savedActiveId : (state.setlist[0]?.id || null);
-      $("concert-auto-next").checked = window.localStorage.getItem("midi-mp4-concert-auto-next") === "1";
-      if (state.activeSetlistId) {
-        window.localStorage.setItem("midi-mp4-concert-active-id", state.activeSetlistId);
+      const settings = await jsonRequest("/api/user-settings/concert");
+      if (settings.configured) {
+        state.setlist = Array.isArray(settings.setlist) ? settings.setlist : [];
+        state.activeSetlistId = settings.active_setlist_id || state.setlist[0]?.id || null;
+        $("concert-auto-next").checked = settings.auto_advance === true;
       } else {
-        window.localStorage.removeItem("midi-mp4-concert-active-id");
+        // One-time migration of older browser-only setlists into the cloud library.
+        try {
+          const stored = JSON.parse(window.localStorage.getItem("midi-mp4-concert-setlist") || "[]");
+          state.setlist = Array.isArray(stored) ? stored.filter(item => item && typeof item.title === "string") : [];
+        } catch (_) { state.setlist = []; }
+        const savedActiveId = window.localStorage.getItem("midi-mp4-concert-active-id");
+        state.activeSetlistId = state.setlist.some(item => item.id === savedActiveId)
+          ? savedActiveId : (state.setlist[0]?.id || null);
+        $("concert-auto-next").checked = window.localStorage.getItem("midi-mp4-concert-auto-next") === "1";
+        if (await persistConcertSettings()) {
+          ["midi-mp4-concert-setlist", "midi-mp4-concert-active-id", "midi-mp4-concert-auto-next"]
+            .forEach(key => window.localStorage.removeItem(key));
+        }
       }
-    } catch (_) {
-      state.activeSetlistId = state.setlist[0]?.id || null;
+    } catch (err) {
+      state.setlist = [];
+      state.activeSetlistId = null;
       $("concert-auto-next").checked = false;
+      $("concert-status").textContent = err.message || "Nu am putut încărca repertoriul din cloud.";
     }
     renderSetlist();
   }
 
   function persistAutoAdvanceSetting() {
-    try {
-      window.localStorage.setItem("midi-mp4-concert-auto-next", $("concert-auto-next").checked ? "1" : "0");
-    } catch (_) {
-      $("concert-status").textContent = "Setarea auto-advance este activă doar pentru această sesiune, deoarece browserul blochează stocarea locală.";
-    }
+    void persistConcertSettings();
   }
 
   function saveSetlist() {
-    try {
-      window.localStorage.setItem("midi-mp4-concert-setlist", JSON.stringify(state.setlist));
-      if (!state.setlist.some(item => item.id === state.activeSetlistId)) {
-        state.activeSetlistId = state.setlist[0]?.id || null;
-      }
-      if (state.activeSetlistId) {
-        window.localStorage.setItem("midi-mp4-concert-active-id", state.activeSetlistId);
-      } else {
-        window.localStorage.removeItem("midi-mp4-concert-active-id");
-      }
-    } catch (_) {
-      $("concert-status").textContent = "Browserul nu permite salvarea locală a setlist-ului.";
+    if (!state.setlist.some(item => item.id === state.activeSetlistId)) {
+      state.activeSetlistId = state.setlist[0]?.id || null;
     }
     renderSetlist();
+    void persistConcertSettings();
   }
 
   async function playSetlistItem(item, automatic = false) {
@@ -1374,7 +1453,7 @@
     } catch (err) {
       state.playingSetlistItemId = null;
       renderSetlist();
-      $("concert-status").textContent = "Nu pot deschide „" + item.title + "”: " + (err.message || String(err)) + ". Reimportă partitura dacă fișierul local a fost șters.";
+      $("concert-status").textContent = "Nu pot deschide „" + item.title + "”: " + (err.message || String(err)) + ". Verifică dacă partitura mai există în biblioteca cloud.";
       return false;
     }
   }
@@ -1445,7 +1524,7 @@
 
   function selectSetlistItem(id) {
     state.activeSetlistId = id;
-    try { window.localStorage.setItem("midi-mp4-concert-active-id", id); } catch (_) {}
+    void persistConcertSettings();
     const item = state.setlist.find(entry => entry.id === id);
     if (item) $("concert-status").textContent = "Piesa curentă: " + item.title + ".";
     renderSetlist();
@@ -1463,7 +1542,7 @@
     state.setlist.push(item);
     if (!state.activeSetlistId) state.activeSetlistId = item.id;
     saveSetlist();
-    $("concert-status").textContent = "Adăugată în repertoriu. Setlist-ul este salvat local în browser.";
+    $("concert-status").textContent = "Adăugată în repertoriul salvat în cloud.";
   }
 
   async function createRehearsalPack() {
@@ -1613,7 +1692,7 @@
     try {
       const stemStatus = await refreshVocalStemStatus();
       if (!stemStatus) {
-        throw new Error("Nu am putut verifica fișierele WAV locale. Reîncarcă pagina și încearcă din nou.");
+        throw new Error("Nu am putut verifica fișierele WAV din cloud. Reîncarcă pagina și încearcă din nou.");
       }
       const stemRows = stemStatus.voices || [];
       const allVoicesHaveSungWav = stemRows.length > 0 && stemRows.every(item =>
@@ -1657,7 +1736,7 @@
       state.voiceVideoJobId = result.job_id;
       state.voiceVideoPreparing = false;
       button.textContent = "Se randează videoclipurile…";
-      $("voice-video-pack-status").textContent = "Etapa 2/2 · randarea locală a videoclipurilor pentru fiecare voce a început.";
+      $("voice-video-pack-status").textContent = "Etapa 2/2 · randarea în cloud a videoclipurilor pentru fiecare voce a început.";
       updateVideoExportAvailability();
       pollVoiceVideoPackJob();
     } catch (err) {
@@ -1770,7 +1849,7 @@
     $("video-progress").value = 0;
     $("export-video").disabled = true;
     $("export-video").textContent = "Se pregătește…";
-    $("video-status").textContent = "Trimit setările motorului local de randare.";
+    $("video-status").textContent = "Trimit setările motorului de randare din cloud.";
     const body = {
       reference_bpm: Number($("tempo").value),
       resolution: $("video-resolution").value,
@@ -2132,7 +2211,7 @@
     const button = $("export-audio");
     button.disabled = true;
     button.textContent = "Se generează audio…";
-    $("audio-export-status").textContent = "Randez audio local. Pentru partiturile lungi poate dura.";
+    $("audio-export-status").textContent = "Randez audio în cloud. Pentru partiturile lungi poate dura.";
     clearError();
     const selectedVoice = $("audio-export-voice").value;
     const audioFormat = $("audio-export-format").value;
@@ -2271,7 +2350,7 @@
     $("upload-vocal-stem").disabled = true;
     $("vocal-stem-status").textContent = isZip
       ? "Validez toate pistele din ZIP; setul este importat numai dacă toate stem-urile potrivite sunt valide…"
-      : "Verific și salvez local vocea " + voice + "…";
+      : "Verific și salvez în biblioteca cloud vocea " + voice + "…";
     try {
       const form = new FormData();
       form.append("file", file);
@@ -2306,6 +2385,76 @@
   }
 
 
+
+  async function uploadCloudVoicebank() {
+    const file = $("cloud-voicebank-file").files?.[0];
+    if (!file) {
+      $("cloud-voicebank-status").textContent = "Alege mai întâi o arhivă ZIP.";
+      return;
+    }
+    const maxBytes = 2 * 1024 * 1024 * 1024;
+    if (file.size < 1 || file.size > maxBytes || !file.name.toLowerCase().endsWith(".zip")) {
+      $("cloud-voicebank-status").textContent = "Alege un ZIP valid, cu dimensiunea maximă de 2 GB.";
+      return;
+    }
+    const button = $("upload-cloud-voicebank");
+    const progress = $("cloud-voicebank-progress");
+    button.disabled = true;
+    progress.hidden = false;
+    progress.value = 0;
+    try {
+      $("cloud-voicebank-status").textContent = "Inițializez transferul securizat către biblioteca cloud…";
+      const startResponse = await fetch("/api/voicebanks/upload/start", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({filename: file.name, size_bytes: file.size})
+      });
+      const session = await startResponse.json().catch(() => ({}));
+      if (!startResponse.ok) throw new Error(session.detail || "Nu am putut inițializa uploadul voicebank-ului.");
+
+      const chunkSize = Number(session.chunk_size || 8 * 1024 * 1024);
+      const chunkCount = Number(session.chunk_count || Math.ceil(file.size / chunkSize));
+      for (let index = 0; index < chunkCount; index += 1) {
+        const first = index * chunkSize;
+        const chunk = file.slice(first, Math.min(file.size, first + chunkSize));
+        const response = await fetch(
+          "/api/voicebanks/upload/" + encodeURIComponent(session.upload_id) + "/chunks/" + index,
+          {method: "PUT", headers: {"Content-Type": "application/octet-stream"}, body: chunk}
+        );
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "Uploadul s-a oprit la fragmentul " + (index + 1) + ".");
+        progress.value = Math.round(((index + 1) / chunkCount) * 90);
+        $("cloud-voicebank-status").textContent =
+          "Se transferă voicebank-ul în cloud: " + (index + 1) + "/" + chunkCount + " fragmente.";
+      }
+
+      $("cloud-voicebank-status").textContent = "Verific arhiva și instalez modelul în cloud…";
+      const completeResponse = await fetch(
+        "/api/voicebanks/upload/" + encodeURIComponent(session.upload_id) + "/complete",
+        {method: "POST"}
+      );
+      const completed = await completeResponse.json().catch(() => ({}));
+      if (!completeResponse.ok) throw new Error(completed.detail || "Nu am putut instala voicebank-ul.");
+      progress.value = 100;
+      $("cloud-voicebank-status").textContent = completed.message
+        || "Voicebank-ul a fost instalat în biblioteca cloud.";
+
+      const healthResponse = await fetch("/api/health", {cache: "no-store"});
+      const health = await healthResponse.json().catch(() => ({}));
+      if (healthResponse.ok) {
+        state.health = health;
+        populateRomanianSingerOptions(health.romanian_singing || {});
+        await refreshOpenUtauAPIStatus();
+      }
+      $("cloud-voicebank-file").value = "";
+      updateRomanianProjectButton();
+    } catch (err) {
+      $("cloud-voicebank-status").textContent = err.message || String(err);
+    } finally {
+      button.disabled = true;
+      progress.hidden = true;
+    }
+  }
 
   async function removeVocalStem() {
     if (!state.scoreId) return;
@@ -2390,7 +2539,7 @@
       state.romanianVocalPreparing = false;
       $("new-score").disabled = false;
       $("romanian-vocal-render-status").textContent = apiStatus.message
-        || "Pornește OpenUtau Core API local și încearcă din nou.";
+        || "Motorul DiffSinger cloud nu este disponibil. Verifică serviciul online.";
       updateRomanianProjectButton();
       updateVideoExportAvailability();
       return;
@@ -2401,7 +2550,7 @@
     button.textContent = "Se pregătesc vocile…";
     $("romanian-vocal-progress").hidden = false;
     $("romanian-vocal-progress").value = 0;
-    $("romanian-vocal-render-status").textContent = "Construiesc proiectul vocal și îl trimit motorului OpenUtau Core local…";
+    $("romanian-vocal-render-status").textContent = "Construiesc proiectul vocal și îl trimit motorului DiffSinger din cloud…";
     try {
       const result = await jsonRequest(
         "/api/scores/" + state.scoreId + "/render-romanian-vocals",
@@ -2464,7 +2613,7 @@
         $("romanian-vocal-render-status").textContent =
           "Randare terminată · " + voices + " · "
           + Number(counts.syllables || 0) + " silabe · "
-          + Number(counts.melismas || 0) + " melisme. WAV-urile au fost salvate local.";
+          + Number(counts.melismas || 0) + " melisme. WAV-urile au fost salvate în cloud.";
         await refreshVocalStemStatus();
         invalidateAudioMixPreview("Vocile cântate au fost generate. Ascultă din nou mixul audio.");
         invalidateVideoMixPreview("Vocile cântate au fost generate. Ascultă din nou mixul video.");
@@ -2531,7 +2680,7 @@
     fill(femaleSelect, femaleBanks, "female");
     fill(maleSelect, maleBanks, "male");
     if (output) {
-      output.textContent = status?.message || "Nu am putut identifica voicebank-uri DiffSinger locale.";
+      output.textContent = status?.message || "Nu am putut identifica voicebank-uri DiffSinger din cloud.";
       if (banks.length) {
         const nativeCount = banks.filter(bank => bank.romanian_multidict).length;
         output.textContent += " " + nativeCount + " voicebank-uri au foneme românești native RO.";
@@ -2654,7 +2803,7 @@
     }
     const button = $("import-openutau-exports");
     button.disabled = true;
-    $("vocal-stem-status").textContent = "Caut exporturile WAV în folderul local al proiectului OpenUtau…";
+    $("vocal-stem-status").textContent = "Caut exporturile WAV în biblioteca cloud…" ;
     try {
       const result = await jsonRequest(
         "/api/scores/" + state.scoreId + "/vocal-projects/"
@@ -2800,7 +2949,7 @@
     document.querySelectorAll("[data-midi-voice]").forEach((b) => { b.disabled = true; });
     $("note-count").textContent = "—"; $("duration").textContent = "—"; $("tempo-count").textContent = "—"; $("voice-count").textContent = "—";
     $("voice-analysis").innerHTML = "<p>Importă o partitură pentru a vedea analiza.</p>";
-    clearError(); setBusy(false, "Fișierul rămâne pe acest dispozitiv.");
+    clearError(); setBusy(false, "Fișierul este păstrat în biblioteca cloud.");
   }
 
   $("browse").addEventListener("click", () => fileInput.click());
@@ -2814,7 +2963,7 @@
   $("soundfont-input").addEventListener("change", async () => {
     const file = $("soundfont-input").files && $("soundfont-input").files[0];
     if (!file) return;
-    $("soundfont-status").textContent = "Salvez SoundFont-ul local…";
+    $("soundfont-status").textContent = "Salvez SoundFont-ul în cloud…" ;
     $("choose-soundfont").disabled = true;
     try {
       const form = new FormData();
@@ -2824,8 +2973,8 @@
       if (!response.ok) throw new Error(result.detail || "Nu am putut încărca SoundFont-ul.");
       updatePianoStatus(result.piano);
       $("soundfont-status").textContent = result.piano && result.piano.backend === "soundfont"
-        ? "Activ: " + result.filename + ". Preview-ul va folosi FluidSynth cu acest SoundFont local."
-        : "Fișier salvat local, dar motorul audio nu este încă pregătit: " + ((result.piano && result.piano.message) || "verifică FluidSynth.");
+        ? "Activ: " + result.filename + ". Preview-ul va folosi FluidSynth cu acest SoundFont din cloud."
+        : "Fișier salvat în cloud, dar motorul audio nu este încă pregătit: " + ((result.piano && result.piano.message) || "verifică FluidSynth.");
     } catch (err) {
       $("soundfont-status").textContent = err.message || String(err);
     } finally {
@@ -2860,6 +3009,14 @@
   $("preview-audio-mix").addEventListener("click", previewAudioMix);
   $("export-audio-pack").addEventListener("click", downloadAudioPack);
   $("upload-vocal-stem").addEventListener("click", uploadVocalStem);
+  $("cloud-voicebank-file").addEventListener("change", () => {
+    const file = $("cloud-voicebank-file").files?.[0];
+    $("upload-cloud-voicebank").disabled = !file;
+    $("cloud-voicebank-status").textContent = file
+      ? "Pregătit pentru upload: " + file.name + " · " + (file.size / (1024 * 1024)).toFixed(1) + " MB."
+      : "Adaugă un voicebank pe care ai dreptul să-l folosești.";
+  });
+  $("upload-cloud-voicebank").addEventListener("click", uploadCloudVoicebank);
   $("open-vocal-project").addEventListener("click", openRomanianProject);
   $("render-romanian-vocals").addEventListener("click", renderRomanianVocalsAutomatically);
   function invalidateOpenUtauProject() {
@@ -2934,10 +3091,87 @@
   $("intonation-voice").addEventListener("change", updateIntonationAvailability);
   $("run-intonation").addEventListener("click", runIntonationCheck);
   $("refresh-library").addEventListener("click", refreshSavedScoreLibrary);
-  loadSetlist();
-  refreshSavedScoreLibrary();
-  updateWorkflowNav(1);
-  updateVideoMixExplanation();
+
+  const onlineGate = $("online-login-gate");
+  const onlineLoginForm = $("online-login-form");
+  const onlineLoginPassword = $("online-login-password");
+  const onlineLoginStatus = $("online-login-status");
+  const onlineLoginButton = $("online-login-submit");
+  const onlineLogoutButton = $("online-logout");
+  if (onlineLogoutButton) {
+    onlineLogoutButton.addEventListener("click", async () => {
+      onlineLogoutButton.disabled = true;
+      try {
+        await nativeFetch("/api/auth/logout", {method: "POST"});
+      } finally {
+        window.location.reload();
+      }
+    });
+  }
+
+  if (onlineLoginForm) {
+    onlineLoginForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const password = onlineLoginPassword?.value || "";
+      if (!password) return;
+      onlineLoginButton.disabled = true;
+      onlineLoginStatus.textContent = "Verific parola…";
+      try {
+        const response = await nativeFetch("/api/auth/login", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({password})
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.authenticated) {
+          throw new Error(result.detail || "Nu am putut deschide sesiunea.");
+        }
+        onlineLoginPassword.value = "";
+        onlineLoginStatus.textContent = "Autentificare reușită. Deschid spațiul tău…";
+        window.location.reload();
+      } catch (err) {
+        onlineLoginStatus.textContent = err.message || "Autentificarea a eșuat.";
+      } finally {
+        onlineLoginButton.disabled = false;
+      }
+    });
+  }
+
+  async function verifyOnlineSession() {
+    if (!onlineGate) return true;
+    try {
+      const response = await nativeFetch("/api/auth/session", {cache: "no-store"});
+      const session = await response.json().catch(() => ({}));
+      if (!response.ok || (session.login_required && !session.configured)) {
+        onlineGate.hidden = false;
+        onlineLoginStatus.textContent = "Autentificarea cloud nu este configurată. Contactează administratorul deployment-ului.";
+        onlineLoginPassword.disabled = true;
+        onlineLoginButton.disabled = true;
+        return false;
+      }
+      if (session.authenticated) {
+        onlineGate.hidden = true;
+        return true;
+      }
+      onlineGate.hidden = false;
+      onlineLoginStatus.textContent = "Introdu parola spațiului privat pentru a continua.";
+      onlineLoginPassword?.focus();
+      return false;
+    } catch (_err) {
+      onlineGate.hidden = false;
+      onlineLoginStatus.textContent = "Nu pot contacta serviciul cloud. Încearcă din nou.";
+      return false;
+    }
+  }
+
+  void verifyOnlineSession().then(authenticated => {
+    if (!authenticated) return;
+    loadSetlist();
+    refreshSavedScoreLibrary();
+    updateWorkflowNav(1);
+    updateVideoMixExplanation();
+    void loadOnlineHealth();
+  });
 
   document.querySelector(".voice-row").addEventListener("change", updateBrowserNoteHighlights);
   $("accept-reflowed").addEventListener("change", updateVideoExportAvailability);
@@ -2982,12 +3216,13 @@
     if (wasSetlistPlayback) void advanceSetlistIfEnabled(finishedItemId);
   });
   window.addEventListener("focus", () => { void refreshOpenUtauAPIStatus(); });
-  fetch("/api/health").then(r => r.json()).then(health => {
+  function loadOnlineHealth() {
+    return fetch("/api/health").then(r => r.json()).then(health => {
     state.health = health;
     populateRomanianSingerOptions(health.romanian_singing || {});
     const vocalEngine = health.vocal_synthesis || {};
     if ($("vocal-engine-status")) {
-      $("vocal-engine-status").textContent = (vocalEngine.message || "Motorul vocal local nu a fost verificat.")
+      $("vocal-engine-status").textContent = (vocalEngine.message || "Motorul vocal cloud nu a fost verificat.")
         + " · Voicebank-uri detectate: " + Number(vocalEngine.singer_bank_count || 0) + ".";
     }
     const openUtau = health.openutau || {};
@@ -3003,22 +3238,23 @@
     updateRomanianProjectButton();
     const omr = health.omr || {};
     $("omr-status").textContent = omr.available
-      ? "OMR-SATB local activ: poți importa PDF-uri și fotografii ale partiturilor. " + (omr.directory || "")
-      : "Import PDF/foto dezactivat până configurezi OMR_SATB_DIR și activele OMR-SATB. MusicXML/MXL/MSCZ funcționează normal.";
+      ? "OMR-SATB este disponibil în cloud pentru PDF-uri și fotografii. " + (omr.directory || "")
+      : "Importul PDF/foto OMR nu este încă activ în cloud. MusicXML, MXL, MSCZ și MIDI funcționează.";
     $("omr-status").classList.toggle("omr-ready", omr.available === true);
-    if (!health.osmd_installed) uploadStatus.textContent = "Rendererul de partituri nu este instalat încă. Rulează npm install; API-ul local rămâne disponibil.";
+    if (!health.osmd_installed) uploadStatus.textContent = "Rendererul de partituri cloud nu este disponibil.";
     updatePianoStatus(health.piano_backend || health.piano || {backend: "synthesized", message: "Se folosește sintetizarea offline."});
     const missing = Object.entries(health.video_dependencies || {}).filter(([, ok]) => !ok).map(([name]) => name);
     const videoButton = $("export-video");
     videoButton.disabled = true;
     $("accept-reflowed").checked = false;
     if (health.video_export_available) {
-      $("video-status").textContent = "Motorul local și FFmpeg sunt disponibile. Exportă după importul unei partituri; poate fi necesară instalarea Chromium cu python -m playwright install chromium.";
+      $("video-status").textContent = "Motorul video cloud este disponibil. Importă o partitură pentru a începe exportul.";
     } else {
-      $("video-status").textContent = "Export indisponibil până la instalarea dependențelor locale: " + missing.join(", ") + ". Vezi README.md.";
+      $("video-status").textContent = "Exportul video cloud nu este încă pregătit: " + missing.join(", ") + ".";
     }
     updateVideoExportAvailability();
   }).catch(() => {
-    $("video-status").textContent = "Nu pot verifica dependențele video. Repornește aplicația locală și reîncarcă pagina.";
+    $("video-status").textContent = "Nu pot verifica dependențele video cloud. Încearcă din nou.";
   });
+  }
 })();

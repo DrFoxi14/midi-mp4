@@ -1,8 +1,8 @@
-"""Local HTTP client for the OpenUtau Core API renderer.
+"""Private HTTP client for the OpenUtau Core API renderer.
 
-The API wrapper runs beside MIDI-MP4 and renders individual USTX voice parts
-through OpenUtau Core/DiffSinger. Remote hosts are rejected by default so score
-files and vocal stems remain on the user's machine.
+In the online deployment the API runs as a loopback-only sidecar beside
+MIDI-MP4. Scores and generated voice stems never leave the private cloud
+workspace. Remote hosts remain rejected unless explicitly configured.
 """
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ class OpenUtauAPIClient:
             raise OpenUtauAPIError(
                 "Nu pot comunica cu OpenUtau Core API la "
                 + self.config.base_url
-                + ". Pornește serviciul local și verifică portul 5040. "
+                + ". Verifică disponibilitatea serviciului DiffSinger privat din cloud. "
                 + str(exc)[:240]
             ) from exc
 

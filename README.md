@@ -1,24 +1,29 @@
-# MIDI-MP4 — local SATB workstation
+# MIDI-MP4 — Online SATB workstation
 
-Local-first workstation for importing SATB scores, inspecting notation, generating separate MIDI tracks, previewing parts with a local synthesizer, and rendering synchronized score videos.
+Browser-first SATB workstation for importing scores, inspecting notation, generating separate MIDI tracks, rendering Romanian DiffSinger vocals and exporting synchronized score videos in the cloud.
 
-**Status: active beta, not production-certified.** MIDI generation, the local browser interface, a synthetic piano-like preview, and a first video-rendering pipeline are implemented. Broad validation on real SATB scores and faithful preservation of MuseScore's original engraving are still outstanding.
+**Cloud deployment status: implementation branch, not yet published.** The cloud path is being built on `feature/all-online-cloud`. Once deployed, the browser is the only client-side requirement; score conversion, DiffSinger, audio, video and persistent storage run on hosted infrastructure. The actual cloud build and real-voice end-to-end audio validation still need to pass before this can be called production-ready.
 
 ## Privacy model
 
-- Score files and generated media stay on the machine running the application.
-- Normal score-processing and video-rendering jobs do not call cloud APIs or upload scores to an external server.
-- The web server binds to `127.0.0.1` by default. Do not expose this development server to a public interface.
-- Initial installation downloads open-source packages. Chromium must also be installed for local geometry calculation.
-- No SQL database or external GPU renderer is required. Score files, vocal stems, temporary render assets and exports stay in local application storage.
+- The hosted workspace requires a private password and stores scores, stems, voicebanks and exports on a persistent cloud volume.
+- The OpenUtau Core HTTP sidecar is private to the container and listens only on loopback; the browser never talks to it directly.
+- Voicebanks are uploaded by the workspace owner and are not bundled or redistributed by this repository.
+- This is a single private workspace, not a multi-user SaaS service. See [the cloud deployment guide](docs/CLOUD_DEPLOYMENT.md) for security and retention details.
 
-## Rendering architecture
+## Cloud rendering architecture
 
-The selected deployment is laptop-first. The Python API, score processing, DiffSinger project preparation, audio mix and FFmpeg video export run locally. Persistent score metadata is stored as small JSON files beside the local score assets; large media stays on disk. See [docs/LOCAL_RENDERING_ARCHITECTURE.md](docs/LOCAL_RENDERING_ARCHITECTURE.md).
+The cloud image includes MuseScore Studio for `.mscz` conversion, OpenUtau Core/DiffSinger for sung WAV stems, Verovio/Pillow for notation frames, Playwright Chromium for layout and FFmpeg for encoding. A persistent Modal volume stores all project files and export results. See [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md).
 
-The notation video uses Verovio/SVG for engraving and note geometry, Pillow for frame composition, and FFmpeg for encoding. Frames are streamed one at a time. Three.js is intentionally not used for sheet-music rendering: it is a 3D/WebGL engine, not a MusicXML engraving engine, and it does not reduce database memory.
+The older local launch scripts and [local rendering notes](docs/LOCAL_RENDERING_ARCHITECTURE.md) are retained for contributors and regression testing; they are not required for hosted use.
 
-## Requirements
+## Hosted use
+
+There are no laptop installation steps for the hosted service. The repository owner deploys the private app from GitHub Actions; after deployment, users open its HTTPS URL, sign in, upload a score and download finished outputs in the browser.
+
+Deployment setup, secrets, resource limits and the voicebank upload process are documented in [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md). A Modal account and provider billing approval are required before the manual deploy workflow is run.
+
+## Developer requirements
 
 - Python 3.11+
 - Node.js/npm (local score display renderer)
@@ -26,7 +31,7 @@ The notation video uses Verovio/SVG for engraving and note geometry, Pillow for 
 - Playwright's local Chromium browser (video export)
 - MuseScore 4 CLI (optional; necessary for direct `.mscz` import)
 
-## Install and update on macOS (easy mode)
+## Local development for contributors only (not required for hosted use)
 
 **Recommended: use Git so updating later is one command.** Open Terminal and paste this block once. It clones the current development branch into `~/midi-mp4`, then launches the app:
 
