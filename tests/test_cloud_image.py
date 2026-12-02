@@ -8,8 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_cloud_dockerfile_uses_supported_dotnet_and_verified_musescore():
     dockerfile = (ROOT / "cloud" / "Dockerfile").read_text(encoding="utf-8")
-    assert "mcr.microsoft.com/dotnet/sdk:10.0-bookworm-slim" in dockerfile
-    assert "mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim" in dockerfile
+    assert "mcr.microsoft.com/dotnet/sdk:10.0-noble" in dockerfile
+    assert "mcr.microsoft.com/dotnet/aspnet:10.0-noble" in dockerfile
+    assert "python:3.12-slim-bookworm" not in dockerfile
+    assert "python3 -m venv /opt/venv" in dockerfile
+    assert "libicu74" in dockerfile
     assert "net10.0" in dockerfile
     assert "Microsoft.ML.OnnxRuntime.Gpu.Linux/Microsoft.ML.OnnxRuntime" in dockerfile
     assert "libfuse2" in dockerfile.split("FROM python:")[0]

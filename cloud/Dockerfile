@@ -1,7 +1,7 @@
 # Reproducible, all-cloud MIDI-MP4 image.
 # The pinned OpenUtau HTTP companion targets .NET 8, while its pinned OpenUtau
 # Core uses .NET 10. Build both on the supported .NET 10 LTS runtime.
-FROM mcr.microsoft.com/dotnet/sdk:10.0-bookworm-slim AS openutau-build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS openutau-build
 
 ARG OPENUTAU_API_COMMIT=d495ce6287ce53523d7629258f9c052d9ba06656
 WORKDIR /src
@@ -25,29 +25,28 @@ RUN sed -i 's/<TargetFramework>net8.0<\//<TargetFramework>net10.0<\//; s/Microso
     && dotnet restore src/OpenUtau.Api/OpenUtau.Api.csproj \
     && dotnet publish src/OpenUtau.Api/OpenUtau.Api.csproj -c Release --no-restore -o /opt/openutau
 
-FROM python:3.12-slim-bookworm AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DOTNET_ROOT=/usr/share/dotnet \
-    PATH="/usr/share/dotnet:/usr/local/bin:$PATH" \
+    PATH="/opt/venv/bin:/usr/share/dotnet:/usr/local/bin:$PATH" \
     QT_QPA_PLATFORM=offscreen \
     SDL_AUDIODRIVER=dummy \
     MIDI_MP4_DATA_DIR=/data/midi-mp4 \
     XDG_DATA_HOME=/data/home/.local/share \
     HOME=/data/home
 
-# The ASP.NET Core 10 runtime matches the pinned OpenUtau Core project.
-COPY --from=mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim /usr/share/dotnet /usr/share/dotnet
-COPY --from=mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim /usr/bin/dotnet /usr/bin/dotnet
-
+# Keep Python and .NET on the same Ubuntu 24.04 base to avoid glibc ABI mismatch.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl ffmpeg git npm \
-    fluidsynth timidity libasound2 libasound2-plugins \
-    libfuse2 libfontconfig1 libfreetype6 libgdiplus libglib2.0-0 \
-    libcairo2 libpango-1.0-0 libgdk-pixbuf-2.0-0 libgomp1 libicu72 \
+    build-essential ca-certificates curl ffmpeg git npm pkg-config \
+    python3 python3-dev python3-pip python3-venv python-is-python3 \
+    fluidsynth timidity libasound2t64 libasound2-plugins \
+    libfuse2 libfontconfig1 libfreetype6 libgdiplus libglib2.0-0t64 \
+    libcairo2 libpango-1.0-0 libgdk-pixbuf-2.0-0 libgomp1 libicu74 \
     libstdc++6 zlib1g fonts-dejavu-core fonts-liberation \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/venv
 
 # MuseScore CLI is needed to convert .mscz into normalized MusicXML in cloud.
 ARG MUSESCORE_VERSION=4.7.7
