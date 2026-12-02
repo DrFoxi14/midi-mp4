@@ -2,34 +2,25 @@
 
 Browser-first SATB workstation for importing scores, inspecting notation, generating separate MIDI tracks, rendering Romanian DiffSinger vocals and exporting synchronized score videos in the cloud.
 
-**Cloud deployment status: published on `feature/all-online-cloud`; Docker build and CI verified; hosted service not yet deployed.** The browser is the only client-side requirement. Score conversion, DiffSinger, audio, video and persistent storage run on hosted infrastructure. The latest cloud CI run passed the complete test suite and built the full container image successfully: [GitHub Actions run](https://github.com/DrFoxi14/midi-mp4/actions/runs/46930138770). Real licensed voicebank output still needs to be auditioned, and the private Modal service still needs its owner-approved credentials and deployment.
+**Cloud deployment status: browser studio published; cardless online rendering is in development.** The app must not require a credit card, subscription, paid trial or billing activation. The previous Modal deployment path has been removed. The target design uses GitHub's free standard runners on this public repository for temporary CPU rendering, with Cloudflare Workers/KV Free as a lightweight job coordinator. The runner is not an always-on server; jobs start on demand, use CPU-only DiffSinger, and results are temporary. The full cardless upload, encryption, orchestration and download workflow is not yet implemented or production-ready.
 
 ## Privacy model
 
-- The hosted workspace requires a private password and stores scores, stems, voicebanks and exports on a persistent cloud volume.
-- The OpenUtau Core HTTP sidecar is private to the container and listens only on loopback; the browser never talks to it directly.
-- Voicebanks are uploaded by the workspace owner and are not bundled or redistributed by this repository.
-- This is a single private workspace, not a multi-user SaaS service. See [the cloud deployment guide](docs/CLOUD_DEPLOYMENT.md) for security and retention details.
+- Raw score files must never be committed to this public repository or placed in public build artifacts. The planned job transport uses browser-side encryption, temporary chunk storage in Workers KV, and encrypted result artifacts.
+- The Worker is only an authenticated coordinator; all score conversion, DiffSinger, audio and video processing runs on the ephemeral GitHub-hosted runner.
+- No R2, Modal, paid GPU, paid plan, paid container or billing activation is part of the target design.
+- Voicebanks are supplied by the workspace owner under licenses that permit the intended use; this repository does not redistribute voicebanks or model weights.
+- The public repository requires end-to-end encryption for job inputs and outputs. The implementation and security tests are still outstanding; do not use it for private scores until those checks pass.
 
-## Cloud rendering architecture
+## Cardless cloud rendering architecture
 
-The cloud image includes MuseScore Studio for `.mscz` conversion, OpenUtau Core/DiffSinger for sung WAV stems, Verovio/Pillow for notation frames, Playwright Chromium for layout and FFmpeg for encoding. A persistent Modal volume stores all project files and export results. See [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md).
+The previous Modal + persistent-volume design is discontinued. The replacement design is documented in [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md): GitHub's standard public runners perform temporary CPU rendering, while a Cloudflare Worker and Workers KV Free coordinate encrypted jobs. This is an on-demand job runner, not a persistent web server.
 
 The older local launch scripts and [local rendering notes](docs/LOCAL_RENDERING_ARCHITECTURE.md) are retained for contributors and regression testing; they are not required for hosted use.
 
 ## Hosted use
 
-There are no laptop installation steps for the hosted service. The repository owner deploys the private app from GitHub Actions; after deployment, users open its HTTPS URL, sign in, upload a score and download finished outputs in the browser.
-
-Deployment setup, secrets, resource limits and the voicebank upload process are documented in [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md). A Modal account and provider billing approval are required before the manual deploy workflow is run.
-
-## Developer requirements
-
-- Python 3.11+
-- Node.js/npm (local score display renderer)
-- FFmpeg with `libx264` and AAC encoder support (video export); `libmp3lame` for MP3 exports
-- Playwright's local Chromium browser (video export)
-- MuseScore 4 CLI (optional; necessary for direct `.mscz` import)
+The published GitHub Pages Browser Studio is available at [drfoxi14.github.io/midi-mp4](https://drfoxi14.github.io/midi-mp4/). It currently runs the browser-only MusicXML workflow; it does not yet invoke the hosted DiffSinger/video job runner. The cardless job pipeline is still being implemented. No card or paid subscription should be added to enable it.
 
 ## Local development for contributors only (not required for hosted use)
 
