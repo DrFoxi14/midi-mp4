@@ -175,3 +175,28 @@ def test_note_correction_is_blocked_while_vocal_render_is_running(tmp_path, monk
     )
     assert response.status_code == 409
     assert "randare audio/video" in response.json()["detail"]
+
+
+def test_vocal_stem_mutations_are_blocked_while_video_render_is_running(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    monkeypatch.setattr(main_module, "get_score", lambda _score_id: record)
+    monkeypatch.setitem(
+        main_module.voice_video_jobs,
+        "busy-video-job",
+        {"job_id": "busy-video-job", "score_id": "test-score", "status": "running"},
+    )
+    client = TestClient(main_module.app)
+
+    single_upload = client.post(
+        "/api/scores/test-score/vocal-stems/Soprano?reference_bpm=100",
+        files={"file": ("soprano.wav", _wav_bytes(), "audio/wav")},
+    )
+    pack_upload = client.post(
+        "/api/scores/test-score/vocal-stems-pack?reference_bpm=100",
+        files={"file": ("stems.zip", b"not read because render is active", "application/zip")},
+    )
+    delete_stem = client.delete("/api/scores/test-score/vocal-stems/Soprano")
+
+    assert single_upload.status_code == 409
+    assert pack_upload.status_code == 409
+    assert delete_stem.status_code == 409

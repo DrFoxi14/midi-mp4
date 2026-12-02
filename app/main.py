@@ -47,6 +47,25 @@ scores: dict[str, ScoreRecord] = {}
 video_jobs: dict[str, dict] = {}
 voice_video_jobs: dict[str, dict] = {}
 romanian_vocal_jobs: dict[str, dict] = {}
+
+
+def _score_has_active_render(score_id: str) -> bool:
+    """Return whether a background audio/video job is currently reading this score."""
+    return any(
+        job.get("score_id") == score_id and job.get("status") in {"queued", "running"}
+        for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
+        for job in collection.values()
+    )
+
+
+def _ensure_score_idle(score_id: str) -> None:
+    if _score_has_active_render(score_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Partitura este folosită de o randare audio/video. Așteaptă finalizarea înainte de modificare.",
+        )
+
+
 app = FastAPI(title="MIDI-MP4 Local", version="0.1.0",
               description="Local-only SATB score analysis and MIDI generation.",
               docs_url="/api/docs", redoc_url=None)
@@ -1100,15 +1119,7 @@ class NoteCorrectionRequest(BaseModel):
 def correct_score_note(score_id: str, note_index: int, request: NoteCorrectionRequest) -> dict:
     """Apply a manual pitch correction to a note and persist the updated MusicXML."""
     record = get_score(score_id)
-    if any(
-        job.get("score_id") == score_id and job.get("status") in {"queued", "running"}
-        for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
-        for job in collection.values()
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Partitura este folosită de o randare audio/video. Așteaptă finalizarea înainte de a corecta notele.",
-        )
+    _ensure_score_idle(score_id)
     if note_index < 0 or note_index >= len(record.score.notes):
         raise HTTPException(status_code=404, detail="Indicele notei nu există în partitura curentă.")
     target_event = record.score.notes[note_index]
@@ -1846,6 +1857,11 @@ async def upload_vocal_stem_pack(
 ) -> dict:
     """Validate and import several named WAV stems as one all-or-nothing update."""
     record = get_score(score_id)
+    try:
+        _ensure_score_idle(score_id)
+    except HTTPException:
+        await file.close()
+        raise
     original_name = Path(file.filename or "vocal-stems.zip").name
     if Path(original_name).suffix.lower() != ".zip":
         await file.close()
@@ -2012,6 +2028,11 @@ async def upload_vocal_stem(
 ) -> dict:
     """Import a real/AI-synthesized voice WAV exported by OpenUtau or another local singer."""
     record = get_score(score_id)
+    try:
+        _ensure_score_idle(score_id)
+    except HTTPException:
+        await file.close()
+        raise
     if voice not in record.score.part_names:
         await file.close()
         raise HTTPException(status_code=422, detail="Voce necunoscută: " + voice)
@@ -2067,6 +2088,7 @@ async def upload_vocal_stem(
 @app.delete("/api/scores/{score_id}/vocal-stems/{voice}")
 def delete_vocal_stem(score_id: str, voice: str) -> dict:
     record = get_score(score_id)
+    _ensure_score_idle(score_id)
     if voice not in record.score.part_names:
         raise HTTPException(status_code=422, detail="Voce necunoscută: " + voice)
     stems_dir = record.directory / "vocal-stems"
