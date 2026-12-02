@@ -2,7 +2,7 @@
 
 Browser-first SATB workstation for importing scores, inspecting notation, generating separate MIDI tracks, rendering Romanian DiffSinger vocals and exporting synchronized score videos in the cloud.
 
-**Cloud deployment status: implementation branch, not yet published.** The cloud path is being built on `feature/all-online-cloud`. Once deployed, the browser is the only client-side requirement; score conversion, DiffSinger, audio, video and persistent storage run on hosted infrastructure. The actual cloud build and real-voice end-to-end audio validation still need to pass before this can be called production-ready.
+**Cloud deployment status: published on `feature/all-online-cloud`; Docker build and CI verified; hosted service not yet deployed.** The browser is the only client-side requirement. Score conversion, DiffSinger, audio, video and persistent storage run on hosted infrastructure. The latest cloud CI run passed the complete test suite and built the full container image successfully: [GitHub Actions run](https://github.com/DrFoxi14/midi-mp4/actions/runs/46930138770). Real licensed voicebank output still needs to be auditioned, and the private Modal service still needs its owner-approved credentials and deployment.
 
 ## Privacy model
 
