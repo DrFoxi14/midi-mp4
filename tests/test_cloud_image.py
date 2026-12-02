@@ -60,3 +60,12 @@ def test_macos_openutau_api_uses_the_same_pinned_dotnet_10_toolchain():
     assert 'Microsoft.AspNetCore.OpenApi" Version="10.0.15"' in launcher
     assert "Microsoft.ML.OnnxRuntime.Gpu.Linux" in launcher
     assert "Microsoft.ML.OnnxRuntime" in launcher
+
+
+
+def test_macos_singing_api_binds_only_to_loopback_and_restores_pinned_sources():
+    launcher = (ROOT / "run-openutau-api.command").read_text(encoding="utf-8")
+    assert 'API_BIND_URL="http://127.0.0.1:5040"' in launcher
+    assert "0.0.0.0" in launcher
+    assert "trap restore_project_files EXIT INT TERM" in launcher
+    assert 'git -C "$API_DIR/third_party/openutau" checkout --quiet -- OpenUtau.Core/OpenUtau.Core.csproj' in launcher
