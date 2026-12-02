@@ -1,77 +1,71 @@
-# MIDI-MP4 Online — deployment guide
+# MIDI-MP4 Online — no-card deployment architecture
 
-MIDI-MP4 Online is designed to be used from a browser. The browser uploads the score and receives progress/results; MuseScore, OpenUtau Core/DiffSinger, Verovio, Chromium and FFmpeg run in the hosted container. No desktop application, Python environment, MuseScore installation or OpenUtau installation is required on the user's laptop.
+## Hard requirements
 
-## Current cloud architecture
+This project must not require a credit card, a paid plan, billing activation, a paid trial or a spending commitment. Do not configure or deploy Modal, Cloudflare R2, paid Containers, paid GPU workers or any other paid compute/storage provider.
 
-- **Modal web function** hosts the FastAPI application and serves the browser UI over HTTPS.
-- **OpenUtau Core sidecar** runs in the same container and listens only on `127.0.0.1:5040`. It is never exposed as a public service. The Python API uses a private API key to communicate with it.
-- **Persistent Modal Volume** is mounted at `/data`. Score files, MusicXML, metadata, generated WAV stems, uploaded voicebanks, job result manifests and video ZIPs are stored there.
-- **MuseScore Studio 4.7.7** is installed in the container for MSCZ-to-MusicXML conversion.
-- **Verovio + Playwright Chromium + FFmpeg** render synchronized score videos.
-- The initial OpenUtau worker is CPU-based. This avoids requiring a GPU at launch, but DiffSinger rendering may be slower than a GPU-backed deployment.
+The earlier Modal design is discontinued and its automatic deployment workflow has been removed.
 
-The Modal function is deliberately constrained to one container so that only one container writes to the persistent volume at a time. Completed job records are stored alongside their output files and can be restored after a container restart.
+## Selected no-card architecture (implementation in progress)
 
-## Before deployment
+### 1. Browser interface
 
-The repository owner needs:
-1. A Modal account/workspace with billing enabled.
-2. Admin access to the GitHub repository to add Actions secrets.
-3. Voicebank archives that the owner is legally allowed to use. MIDI-MP4 does not redistribute voicebanks or model weights.
+GitHub Pages hosts the interface. Users open the web app in a browser; no desktop software, local Python, MuseScore installation or terminal is required.
 
-Cloud compute and persistent storage can incur provider charges. The deployment workflow is manual; do not activate it until the account owner has reviewed the provider's current pricing and approved the spending limits. For a minor's account or a family-managed account, a parent or account holder must approve the paid service.
+### 2. Lightweight job coordinator
 
-## GitHub Actions secrets
+A Cloudflare Worker on the Workers Free plan accepts authenticated job requests, stores short-lived job metadata and encrypted chunks in Workers KV, and dispatches a GitHub Actions workflow. The Worker does not render audio/video. Workers Free has a published limit of 100,000 requests/day and 10 ms CPU per invocation; Workers KV is included in Free with daily quotas. The coordinator must stay within these limits.
 
-In GitHub, open **Settings → Secrets and variables → Actions → New repository secret** and add the following values:
+No R2 bucket or R2 subscription is used. R2's setup flow requires adding an R2 subscription, so it is explicitly excluded.
 
-| Secret name | Purpose |
-| --- | --- |
-| `MODAL_TOKEN_ID` | Modal API token ID |
-| `MODAL_TOKEN_SECRET` | Matching Modal API token secret |
-| `MIDI_MP4_APP_PASSWORD` | Private website password; at least 16 characters |
-| `MIDI_MP4_SESSION_SECRET` | Random signing secret; at least 32 characters |
-| `MIDI_MP4_OPENUTAU_API_KEY` | Private sidecar API key; at least 32 characters |
+### 3. Ephemeral rendering worker
 
-Use unique secrets generated for this application. Do not paste passwords or API keys into source files, commits, issues, or chat messages. The deploy workflow creates/rotates the Modal Secret named `midi-mp4-online` from the GitHub secrets at deployment time.
+A standard GitHub-hosted Linux runner on this public repository builds and runs the pinned cloud Docker image. GitHub documents standard runners on public repositories as free and unlimited; the standard Ubuntu runner currently has 4 CPUs, 16 GB RAM and 14 GB SSD. There is no GPU. DiffSinger must therefore use the CPU ONNX runtime and may render slowly.
 
-## Deploy from GitHub
+The runner is temporary and exists only while a job is processing. It is not a permanent web server and has no persistent disk after the workflow ends.
 
-1. Open the `feature/all-online-cloud` branch and confirm the cloud changes have been reviewed.
-2. Add the five Actions secrets above.
-3. Open **Actions → Deploy MIDI-MP4 Online → Run workflow** and select `feature/all-online-cloud`.
-4. Watch the build/deploy logs. The Modal CLI prints the HTTPS address of the deployed app.
-5. Open that HTTPS address in any browser and sign in with `MIDI_MP4_APP_PASSWORD`.
+### 4. Privacy and data transport
 
-Nothing needs to be installed or run on the laptop to use the hosted app after deployment. All file transfers and rendering jobs are initiated in the browser.
+This repository is public. Consequently, raw score files, raw voicebanks, unencrypted video/audio exports and user secrets must never be committed to Git, attached to public issues, printed in Actions logs or uploaded as readable workflow artifacts.
 
-## Voicebank upload
+The intended data path is:
+1. The browser encrypts each input file using WebCrypto before upload.
+2. Encrypted chunks are stored temporarily in Workers KV (maximum 25 MiB per KV value, 1 GB account storage on Free).
+3. The Worker triggers a workflow with a random job ID; no score content or encryption key is sent in workflow inputs.
+4. The runner authenticates to the Worker, retrieves the encryption key and encrypted chunks, then decrypts them only in its temporary workspace.
+5. The runner renders the score with MuseScore, OpenUtau Core/DiffSinger, Verovio, Chromium and FFmpeg.
+6. Outputs are encrypted before being uploaded as GitHub Actions artifacts.
+7. The browser downloads the encrypted result through the Worker and decrypts it locally with the job key.
+8. Temporary KV chunks and job secrets are deleted after expiration; runner workspaces disappear when the job ends.
 
-The vocal section accepts a ZIP archive from the browser and uploads it in 8 MB chunks. The server:
-- limits compressed input to 2 GB and expanded data to 4 GB;
-- rejects path traversal, symbolic links, duplicate paths and malformed ZIPs;
-- checks for DiffSinger bank metadata (`character.txt` or `character.yaml`, `dsconfig.yaml`, and `dsdur/dsconfig.yaml`);
-- places the bank under the persistent OpenUtau Singer directory;
-- restarts the private OpenUtau Core sidecar and refreshes the available singer list.
+This encryption flow is a design requirement, not yet a completed or security-audited implementation. The app must not advertise private cloud rendering until encryption, access control, cleanup and artifact-download tests pass.
 
-Only upload a bank if its license permits your intended use. The project does not ship third-party singers, acoustic models or vocoders.
+## Free-tier limits and user-visible behavior
 
-## Supported features and current limitations
+- No GPU: CPU DiffSinger rendering can be substantially slower than GPU inference.
+- GitHub artifacts on a Free account have limited storage; use short retention (one day) and enforce an output-size cap. The user must download the result before it expires.
+- Workers Free and KV Free enforce request, CPU, read/write and storage quotas. When a quota is reached, the job must fail closed with a clear message; it must never silently switch to a paid plan.
+- A GitHub Actions runner is not an always-on instance. Every render is a queued, on-demand job.
+- Persistent multi-score cloud library and permanent file retention are not part of this initial free architecture.
+- User-supplied DiffSinger voicebanks are still needed for human-sounding vocals. No proprietary bank or model weights are bundled.
 
-**Available in the cloud image:** MSCZ, MusicXML, MXL and MIDI import; score inspection; Romanian lyric-to-USTX preparation; individual DiffSinger part rendering; audio rendering; separate SATB video exports; ZIP packaging; persistent score library; per-score annotations; cloud-synced concert setlists; per-score base/video/audio mixer profiles; downloadable results.
+## Current implementation status
 
-**Not enabled in this deployment:** PDF/photo OMR import. The existing OMR integration requires an external OMR-SATB engine and model assets that are not packaged in this cloud image. The UI accepts only the supported score formats to avoid advertising that feature.
+- [x] Browser Studio published on GitHub Pages.
+- [x] Public-repository CI tests the local workstation and browser app.
+- [x] Cloud Docker image builds successfully in GitHub Actions.
+- [x] Modal deploy workflow and Modal runtime file removed from the cloud branch.
+- [ ] Cloudflare Worker coordinator, Workers KV binding and authenticated job API.
+- [ ] Browser-side encrypted chunk upload and encrypted artifact download.
+- [ ] GitHub Actions on-demand runner workflow with runner-to-Worker authentication.
+- [ ] Runner script that starts OpenUtau Core, imports the score, renders DiffSinger stems and creates the per-voice video ZIP.
+- [ ] Output encryption, expiry cleanup, size limits and security tests.
+- [ ] End-to-end test from GitHub Pages upload to a real four-voice result.
 
-MIDI files often contain no lyrics. The Romanian singing stage uses lyrics supplied in the score and does not invent them. If a score has no lyric text, add lyrics to the source before expecting sung vocals.
+## References
 
-## Security model
-
-- The workspace is password-protected. Login issues a signed, seven-day `HttpOnly`, `Secure`, `SameSite=Strict` cookie.
-- Five failed login attempts from the same observed client address trigger a 15-minute lockout.
-- Every API route other than the login/session/logout routes requires a valid session.
-- The OpenUtau Core API is loopback-only and requires a separate private API key.
-- Voicebank ZIP extraction validates archive paths and expanded size before installation.
-- This is a **single private workspace**, not a multi-user SaaS product. Anyone who receives the workspace password can access its library.
-
-The Modal volume is persistent. Deleting the deployed app does not necessarily delete the volume; remove the volume from the Modal dashboard only when the owner explicitly intends to erase all stored scores, voicebanks and exports.
+- [GitHub Actions billing](https://docs.github.com/en/actions/concepts/billing-and-usage): standard runners for public repositories are free.
+- [GitHub-hosted runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners): standard Linux runner resources.
+- [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/): Workers Free quotas.
+- [Cloudflare Workers KV pricing](https://developers.cloudflare.com/kv/platform/pricing/): KV included with Free plan.
+- [Cloudflare R2 setup](https://developers.cloudflare.com/r2/get-started/): R2 requires a subscription checkout and is not used.
