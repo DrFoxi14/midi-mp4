@@ -1502,7 +1502,7 @@
     }
   }
 
-  async function runRomanianVocalJobAndWait() {
+  async function runRomanianVocalJobAndWait(exportSettings) {
     if (state.romanianVocalJobId) {
       throw new Error("Randarea vocilor este deja în curs. Așteaptă să se termine.");
     }
@@ -1517,7 +1517,7 @@
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
-          reference_bpm: Number($("tempo").value),
+          reference_bpm: exportSettings.reference_bpm,
           female_singer_id: femaleSinger,
           male_singer_id: maleSinger
         })
@@ -1593,30 +1593,52 @@
     }
     const button = $("export-voice-videos");
     const scoreId = state.scoreId;
+    // Freeze the export configuration so singer WAVs and the video cannot drift
+    // apart if the user changes a control while the background render is running.
+    const exportSettings = {
+      reference_bpm: Number($("tempo").value),
+      resolution: $("video-resolution").value,
+      format: $("voice-video-format").value,
+      accept_reflowed_engraving: $("accept-reflowed").checked,
+      volume_by_voice: volumeMapFor("video")
+    };
     $("voice-video-pack-download").hidden = true;
     $("voice-video-progress").value = 0;
     button.disabled = true;
     button.textContent = "Se pregătește…";
     $("new-score").disabled = true;
     try {
-      // Prefer real sung WAVs. When the local DiffSinger API is running, generate
-      // any missing, stale or tempo-mismatched voices before rendering videos.
-      await refreshVocalStemStatus();
-      const bpm = Number($("tempo").value);
-      const stemRows = state.vocalStemStatus?.voices || [];
+      const stemStatus = await refreshVocalStemStatus();
+      if (!stemStatus) {
+        throw new Error("Nu am putut verifica fișierele WAV locale. Reîncarcă pagina și încearcă din nou.");
+      }
+      const stemRows = stemStatus.voices || [];
       const allVoicesHaveSungWav = stemRows.length > 0 && stemRows.every(item =>
-        item.usable && Math.abs(Number(item.reference_bpm || 0) - bpm) <= 0.01
+        item.usable && Math.abs(Number(item.reference_bpm || 0) - exportSettings.reference_bpm) <= 0.01
       );
-      const vocalApiReady = Boolean(state.health?.openutau_api?.available);
+      const vocalApiStatus = await refreshOpenUtauAPIStatus();
+      const vocalApiReady = Boolean(vocalApiStatus.available);
+      const mismatchedStems = stemRows.filter(item =>
+        item.usable && Math.abs(Number(item.reference_bpm || 0) - exportSettings.reference_bpm) > 0.01
+      );
 
       if (vocalApiReady && !allVoicesHaveSungWav) {
         button.textContent = "Se generează vocile…";
         $("voice-video-pack-status").textContent =
           "Etapa 1/2 · verific voicebank-urile și generez automat vocile cântate lipsă.";
-        await runRomanianVocalJobAndWait();
+        await runRomanianVocalJobAndWait(exportSettings);
+      } else if (!vocalApiReady && mismatchedStems.length) {
+        const details = mismatchedStems.map(item =>
+          item.voice + " (" + item.reference_bpm + " BPM)"
+        ).join(", ");
+        throw new Error(
+          "Unele WAV-uri cântate au alt tempo decât exportul (" + details + "). "
+          + "Pornește OpenUtau Core API pentru regenerare automată sau reimportă "
+          + "aceste WAV-uri la " + exportSettings.reference_bpm + " BPM."
+        );
       } else if (!vocalApiReady && !allVoicesHaveSungWav) {
         $("voice-video-pack-status").textContent =
-          "OpenUtau Core API nu este conectat. Continui cu WAV-urile importate; vocile fără WAV vor folosi synth instrumental.";
+          "OpenUtau Core API nu este conectat. Folosesc WAV-urile valide existente; vocile fără WAV vor folosi synth instrumental.";
       } else {
         $("voice-video-pack-status").textContent =
           "Toate vocile au deja WAV-uri valide la tempo-ul ales. Pregătesc videoclipurile.";
@@ -1625,13 +1647,7 @@
       const response = await fetch("/api/scores/" + encodeURIComponent(scoreId) + "/voice-video-pack", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reference_bpm: Number($("tempo").value),
-          resolution: $("video-resolution").value,
-          format: $("voice-video-format").value,
-          accept_reflowed_engraving: $("accept-reflowed").checked,
-          volume_by_voice: volumeMapFor("video")
-        })
+        body: JSON.stringify(exportSettings)
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Nu am putut porni randarea videoclipurilor pe voci.");
@@ -2304,6 +2320,33 @@
 
 
 
+  async function refreshOpenUtauAPIStatus() {
+    try {
+      const response = await fetch("/api/openutau-api/status", {cache: "no-store"});
+      const status = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(status.detail || "Nu pot verifica OpenUtau Core API.");
+      state.health = {...(state.health || {}), openutau_api: status};
+      if ($("openutau-api-status")) {
+        $("openutau-api-status").textContent = status.message
+          || "OpenUtau Core API nu a putut fi verificat.";
+      }
+      updateRomanianProjectButton();
+      updateVideoExportAvailability();
+      return status;
+    } catch (err) {
+      const status = {
+        available: false,
+        reachable: false,
+        message: err.message || "Nu pot verifica OpenUtau Core API."
+      };
+      state.health = {...(state.health || {}), openutau_api: status};
+      if ($("openutau-api-status")) $("openutau-api-status").textContent = status.message;
+      updateRomanianProjectButton();
+      updateVideoExportAvailability();
+      return status;
+    }
+  }
+
   function updateRomanianProjectButton() {
     const downloadButton = $("download-vocal-project");
     const openButton = $("open-vocal-project");
@@ -2311,9 +2354,9 @@
     if (downloadButton) downloadButton.disabled = !state.scoreId;
     if (openButton) openButton.disabled = !state.scoreId;
     if (automaticButton) {
+      // The service may be started after MIDI-MP4. Health is checked on click.
       const ready = Boolean(
-        state.scoreId && state.health?.openutau_api?.available
-        && $("romanian-female-singer")?.value && $("romanian-male-singer")?.value
+        state.scoreId && $("romanian-female-singer")?.value && $("romanian-male-singer")?.value
       );
       automaticButton.disabled = !ready || Boolean(state.romanianVocalJobId)
         || Boolean(state.voiceVideoJobId) || Boolean(state.videoJobId);
@@ -2328,6 +2371,14 @@
       $("romanian-vocal-render-status").textContent = "Selectează voicebank-ul feminin și masculin.";
       return;
     }
+    const apiStatus = await refreshOpenUtauAPIStatus();
+    if (!apiStatus.available) {
+      $("romanian-vocal-render-status").textContent = apiStatus.message
+        || "Pornește OpenUtau Core API local și încearcă din nou.";
+      updateRomanianProjectButton();
+      return;
+    }
+    const referenceBpm = Number($("tempo").value);
     const button = $("render-romanian-vocals");
     button.disabled = true;
     button.textContent = "Se pregătesc vocile…";
@@ -2341,7 +2392,7 @@
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
-            reference_bpm: Number($("tempo").value),
+            reference_bpm: referenceBpm,
             female_singer_id: femaleSinger,
             male_singer_id: maleSinger
           })
@@ -2908,6 +2959,7 @@
     renderSetlist();
     if (wasSetlistPlayback) void advanceSetlistIfEnabled(finishedItemId);
   });
+  window.addEventListener("focus", () => { void refreshOpenUtauAPIStatus(); });
   fetch("/api/health").then(r => r.json()).then(health => {
     state.health = health;
     populateRomanianSingerOptions(health.romanian_singing || {});

@@ -157,3 +157,19 @@ def test_automatic_job_preserves_matching_stems_and_renders_only_missing_voices(
     assert job["preserved_voices"] == ["Soprano"]
     assert job["stems"]["usable_count"] == 4
     assert main_module.vocal_stem_path(tmp_path / "vocal-stems", "Soprano").read_bytes() == existing_soprano
+
+
+def test_note_correction_is_blocked_while_vocal_render_is_running(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    monkeypatch.setattr(main_module, "get_score", lambda _score_id: record)
+    monkeypatch.setitem(
+        main_module.romanian_vocal_jobs,
+        "busy-vocal-job",
+        {"job_id": "busy-vocal-job", "score_id": "test-score", "status": "running"},
+    )
+    response = TestClient(main_module.app).put(
+        "/api/scores/test-score/notes/0",
+        json={"pitch": 64},
+    )
+    assert response.status_code == 409
+    assert "randare audio/video" in response.json()["detail"]

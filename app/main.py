@@ -1100,6 +1100,15 @@ class NoteCorrectionRequest(BaseModel):
 def correct_score_note(score_id: str, note_index: int, request: NoteCorrectionRequest) -> dict:
     """Apply a manual pitch correction to a note and persist the updated MusicXML."""
     record = get_score(score_id)
+    if any(
+        job.get("score_id") == score_id and job.get("status") in {"queued", "running"}
+        for collection in (video_jobs, voice_video_jobs, romanian_vocal_jobs)
+        for job in collection.values()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Partitura este folosită de o randare audio/video. Așteaptă finalizarea înainte de a corecta notele.",
+        )
     if note_index < 0 or note_index >= len(record.score.notes):
         raise HTTPException(status_code=404, detail="Indicele notei nu există în partitura curentă.")
     target_event = record.score.notes[note_index]
