@@ -3417,19 +3417,25 @@ def delete_score(score_id: str) -> dict:
                         item for item in items
                         if not isinstance(item, dict) or item.get("scoreId") != score_id
                     ]
-                    settings["setlist"] = remaining
-                    valid_ids = {
-                        item.get("id") for item in remaining
-                        if isinstance(item, dict) and isinstance(item.get("id"), str)
-                    }
-                    if settings.get("active_setlist_id") not in valid_ids:
-                        settings["active_setlist_id"] = next(iter(valid_ids), None)
-                    temporary = settings_path.with_suffix(".tmp")
-                    temporary.write_text(
-                        json.dumps(settings, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
-                    temporary.replace(settings_path)
+                    if not remaining:
+                        # No concert schedule remains. Remove the empty global
+                        # preference file instead of keeping a stale workspace artifact.
+                        settings_path.unlink(missing_ok=True)
+                        settings_path.with_suffix(".tmp").unlink(missing_ok=True)
+                    else:
+                        settings["setlist"] = remaining
+                        valid_ids = {
+                            item.get("id") for item in remaining
+                            if isinstance(item, dict) and isinstance(item.get("id"), str)
+                        }
+                        if settings.get("active_setlist_id") not in valid_ids:
+                            settings["active_setlist_id"] = next(iter(valid_ids), None)
+                        temporary = settings_path.with_suffix(".tmp")
+                        temporary.write_text(
+                            json.dumps(settings, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                        temporary.replace(settings_path)
         except (OSError, json.JSONDecodeError):
             # Score deletion should not be blocked by a damaged preference file.
             print("[midi-mp4] Could not prune deleted score from cloud concert setlist.", flush=True)

@@ -1345,3 +1345,34 @@ def test_import_openutau_exports_rejects_non_pcm_or_corrupted_wav_atomically(tmp
     assert response.status_code == 422
     assert not (tmp_path / "vocal-stems").exists()
     monkeypatch.delitem(main_module.scores, key, raising=False)
+
+
+def test_delete_last_score_removes_empty_cloud_concert_settings(tmp_path, monkeypatch):
+    data_root = tmp_path / "cloud-data"
+    score_id = "f" * 32
+    score_dir = data_root / score_id
+    score_dir.mkdir(parents=True)
+    monkeypatch.setattr(main_module, "DATA_ROOT", data_root)
+    monkeypatch.setitem(
+        main_module.scores,
+        score_id,
+        ScoreRecord(_score(tmp_path), score_dir, "last.musicxml"),
+    )
+    settings_path = data_root / ".concert-settings.json"
+    settings_path.write_text(json.dumps({
+        "setlist": [{
+            "id": "set-last",
+            "scoreId": score_id,
+            "title": "Last score",
+            "tempo": 100,
+        }],
+        "active_setlist_id": "set-last",
+        "auto_advance": True,
+    }), encoding="utf-8")
+
+    response = TestClient(main_module.app).delete(f"/api/scores/{score_id}")
+
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+    assert not settings_path.exists()
+    assert list(data_root.iterdir()) == []
