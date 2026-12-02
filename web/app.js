@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, vocalProjectId: null, romanianVocalJobId: null, voiceVideoPreparing: false, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
+  const state = { scoreId: null, score: null, vocalProjectId: null, romanianVocalJobId: null, romanianVocalPreparing: false, voiceVideoPreparing: false, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
@@ -21,7 +21,7 @@
   function canExportVideo() {
     return Boolean(state.scoreId && state.health && state.health.video_export_available
       && $("accept-reflowed").checked && !state.videoJobId && !state.voiceVideoJobId
-      && !state.romanianVocalJobId && !state.voiceVideoPreparing);
+      && !state.romanianVocalJobId && !state.romanianVocalPreparing && !state.voiceVideoPreparing);
   }
   function updateVideoExportAvailability() {
     const button = $("export-video");
@@ -2364,23 +2364,35 @@
         state.scoreId && $("romanian-female-singer")?.value && $("romanian-male-singer")?.value
       );
       automaticButton.disabled = !ready || Boolean(state.romanianVocalJobId)
-        || Boolean(state.voiceVideoJobId) || Boolean(state.videoJobId) || state.voiceVideoPreparing;
+        || state.romanianVocalPreparing || Boolean(state.voiceVideoJobId)
+        || Boolean(state.videoJobId) || state.voiceVideoPreparing;
     }
   }
 
   async function renderRomanianVocalsAutomatically() {
-    if (!state.scoreId || state.romanianVocalJobId) return;
+    if (!state.scoreId || state.romanianVocalJobId || state.romanianVocalPreparing) return;
+    state.romanianVocalPreparing = true;
+    $("new-score").disabled = true;
+    updateRomanianProjectButton();
+    updateVideoExportAvailability();
     const femaleSinger = $("romanian-female-singer").value;
     const maleSinger = $("romanian-male-singer").value;
     if (!femaleSinger || !maleSinger) {
+      state.romanianVocalPreparing = false;
+      $("new-score").disabled = false;
       $("romanian-vocal-render-status").textContent = "Selectează voicebank-ul feminin și masculin.";
+      updateRomanianProjectButton();
+      updateVideoExportAvailability();
       return;
     }
     const apiStatus = await refreshOpenUtauAPIStatus();
     if (!apiStatus.available) {
+      state.romanianVocalPreparing = false;
+      $("new-score").disabled = false;
       $("romanian-vocal-render-status").textContent = apiStatus.message
         || "Pornește OpenUtau Core API local și încearcă din nou.";
       updateRomanianProjectButton();
+      updateVideoExportAvailability();
       return;
     }
     const referenceBpm = Number($("tempo").value);
@@ -2403,16 +2415,19 @@
           })
         }
       );
+      state.romanianVocalPreparing = false;
       state.romanianVocalJobId = result.job_id;
       $("new-score").disabled = true;
       updateRomanianProjectButton();
       updateVideoExportAvailability();
       pollRomanianVocalJob();
     } catch (err) {
+      state.romanianVocalPreparing = false;
       $("romanian-vocal-render-status").textContent = err.message || String(err);
       button.textContent = "♫ Încearcă din nou să generezi vocile";
       $("new-score").disabled = false;
       updateRomanianProjectButton();
+      updateVideoExportAvailability();
     }
   }
 
@@ -2731,6 +2746,7 @@
     $("import-openutau-exports").disabled = true;
     state.vocalProjectId = null;
     state.romanianVocalJobId = null;
+    state.romanianVocalPreparing = false;
     state.vocalStemStatus = null;
     state.voiceVideoPreparing = false;
     $("remove-vocal-stem").disabled = true;
