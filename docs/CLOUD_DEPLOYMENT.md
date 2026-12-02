@@ -41,7 +41,7 @@ If the free CI output is good enough, the same pinned rendering stack can be run
 - no cloud storage, cloud compute, card, subscription or remote service is required;
 - the Mac can use its available CPU/RAM for rendering; GPU acceleration is a separate engineering task and must not be assumed for ONNX models without validation.
 
-The existing `run-macos.command` and `run-openutau-api.command` scripts are the starting point. Before calling the Mac setup complete, verify compatible .NET runtime requirements, Python/Node dependencies, MuseScore CLI, OpenUtau Core API and DiffSinger ONNX runtime on Apple Silicon. The current Linux container is not itself a native macOS build.
+The existing `run-macos.command` and `run-openutau-api.command` scripts are the starting point. The pinned OpenUtau Core API wrapper is aligned to .NET 10 at launch, and its Linux-specific GPU ONNX package is replaced with the portable ONNX Runtime package. The Mac script therefore requires the .NET 10 SDK and ASP.NET Core Runtime 10. Before calling the Mac setup complete, still verify Python/Node dependencies, MuseScore CLI and DiffSinger ONNX rendering on Apple Silicon. The current Linux container is not itself a native macOS build.
 
 ## Current implementation status
 

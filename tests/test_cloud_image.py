@@ -42,3 +42,21 @@ def test_free_public_runner_builds_and_smoke_tests_real_satb_videos():
     assert '["ffprobe", "-v", "error"' in smoke_test
     assert 'expected_voices = ["Soprano", "Alto", "Tenor", "Bass"]' in smoke_test
     assert "instrumental_synth_fallback" in smoke_test
+
+
+
+def test_cloud_smoke_script_imports_application_from_container_path():
+    smoke_test = (ROOT / "tests" / "cloud_render_smoke.py").read_text(encoding="utf-8")
+    assert "import sys" in smoke_test
+    assert "sys.path.insert(0, str(ROOT))" in smoke_test
+    assert "from app.main import app" in smoke_test
+
+
+def test_macos_openutau_api_uses_the_same_pinned_dotnet_10_toolchain():
+    launcher = (ROOT / "run-openutau-api.command").read_text(encoding="utf-8")
+    assert "dotnet-sdk 10" in launcher
+    assert "Microsoft.AspNetCore.App 10" in launcher
+    assert "<TargetFramework>net10.0</TargetFramework>" in launcher
+    assert 'Microsoft.AspNetCore.OpenApi" Version="10.0.15"' in launcher
+    assert "Microsoft.ML.OnnxRuntime.Gpu.Linux" in launcher
+    assert "Microsoft.ML.OnnxRuntime" in launcher

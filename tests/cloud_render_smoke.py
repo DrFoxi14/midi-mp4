@@ -11,12 +11,17 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
+# Running a script by path sets sys.path[0] to tests/, not the repository root.
+# Add the application root explicitly so `from app.main import app` works in Docker.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 SOURCE = ROOT / "web" / "browser" / "demo-satb.musicxml"
 if not SOURCE.is_file() or SOURCE.stat().st_size < 100:
     raise SystemExit("SATB smoke-test MusicXML fixture is missing or empty.")
