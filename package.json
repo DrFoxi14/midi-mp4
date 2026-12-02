@@ -1,7 +1,18 @@
 {
-  "name": "midi-mp4-local-ui",
+  "name": "midi-mp4-browser-studio",
   "private": true,
-  "version": "0.1.0",
-  "description": "Locally installed MusicXML renderer for MIDI-MP4",
-  "dependencies": { "opensheetmusicdisplay": "^2.2.1" }
+  "version": "0.5.0",
+  "type": "module",
+  "description": "Browser-only MusicXML SATB viewer, MIDI generator, live four-part mixer with stereo pan and per-score local mix storage.",
+  "scripts": {
+    "build:browser": "esbuild web/browser/app.js --bundle --platform=browser --target=es2020 --format=iife --outfile=_site/assets/app.js"
+  },
+  "dependencies": {
+    "@tonejs/midi": "^2.0.28",
+    "jszip": "^3.10.1",
+    "opensheetmusicdisplay": "^2.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
 }

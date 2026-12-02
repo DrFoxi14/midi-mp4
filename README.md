@@ -32,9 +32,9 @@ The notation video uses Verovio/SVG for engraving and note geometry, Pillow for 
 
 ```bash
 if [ -d "$HOME/midi-mp4/.git" ]; then
-  git -C "$HOME/midi-mp4" switch feature/romanian-singing && git -C "$HOME/midi-mp4" pull --ff-only
+  git -C "$HOME/midi-mp4" switch feature/conductor-volume-mixer && git -C "$HOME/midi-mp4" pull --ff-only
 else
-  git clone --branch feature/romanian-singing https://github.com/DrFoxi14/midi-mp4.git "$HOME/midi-mp4"
+  git clone --branch feature/conductor-volume-mixer https://github.com/DrFoxi14/midi-mp4.git "$HOME/midi-mp4"
 fi
 cd "$HOME/midi-mp4" && chmod +x run-macos.command && ./run-macos.command
 ```
@@ -46,7 +46,7 @@ git -C "$HOME/midi-mp4" pull --ff-only
 cd "$HOME/midi-mp4" && ./run-macos.command
 ```
 
-This updates the source code without re-downloading the whole ZIP manually. Keep your score files and exports backed up separately. These commands follow the `feature/romanian-singing` development branch; it can change while features are being tested. If a pull cannot fast-forward, stop and inspect local changes rather than forcing the update.
+This updates the source code without re-downloading the whole ZIP manually. Keep your score files and exports backed up separately. These commands follow the `feature/conductor-volume-mixer` development branch; it can change while features are being tested. If a pull cannot fast-forward, stop and inspect local changes rather than forcing the update.
 
 If you already run a ZIP copy from `~/midi-mp4-download/midi-mp4-feature-romanian-singing`, this Git-based setup creates a separate copy in `~/midi-mp4`; it does not overwrite the ZIP copy.
 
@@ -208,3 +208,32 @@ The suite checks tempo scaling, tempo changes, MIDI track separation, tied-note 
 - The cursor's note mapping and rendering have not yet been validated across a broad collection of real SATB arrangements. A tiny synthetic fixture is not sufficient evidence of production readiness.
 
 The application labels unavailable dependencies and export errors explicitly. Check `GET /api/health` for local dependency status.
+
+
+## Browser-only GitHub Pages build
+
+A static browser client is available in `web/browser/`. It does not call FastAPI, Render, or any remote processing service.
+
+- Import: MusicXML `.musicxml`, `.xml`, and compressed MusicXML `.mxl` (maximum source file size 50 MB).
+- Display: OpenSheetMusicDisplay renders the imported score in the browser. The browser build normalizes SATB clefs to treble for Soprano/Alto and bass for Tenor/Bass where the part/staff mapping is unambiguous.
+- Voice analysis: the browser parser reads MusicXML part, staff, voice ID, clef, pitch, rests, durations, ties, lyrics, measures and tempo markings. It can split the common two-staff SATB layout into four independent voices.
+- Rehearsal presets: select the complete choir or isolate Soprano, Alto, Tenor or Bass with one tap; the same selection controls preview and video audio. Use the SATB mixer for per-voice volume from mute to 150% and independent stereo positioning from full left to full right, including while playback is running. The mix is saved locally per MusicXML score and restored when that score is imported again; it is not uploaded or embedded in the score file.
+- Preview: a lightweight synthesized preview runs locally through Web Audio API; the OSMD cursor follows the audio clock. The rehearsal panel displays the active lyric syllable, measure, beat, and measure progress. Four independent SATB volume faders and stereo-pan controls update live and are shared by preview and video audio; the mix is saved locally per score and the MIDI export remains unchanged.
+- MIDI: downloads the full ensemble as separate tracks or an individual named voice.
+- Choir video: each complete music system is shown as one readable frame, keeping the paired treble/bass staves together. The red guide follows the current notes within that system; the next system enters with a short crossfade. The header identifies the current system, measure and beat; the footer shows selected voices, current lyric syllable and measure progress. A player preview appears before download.
+- Video export: browser-native recording combines the score system, moving guide, lyric/beat cues and synthesized audio. It exports MP4 when the browser supports MP4 recording, otherwise WebM. The browser tab must remain open and visible while the real-time recording runs.
+- Demo: use **Încarcă demo SATB** to test a two-staff score with Soprano/Alto in treble clef and Tenor/Bass in bass clef, across two systems. The demo includes a short syllabic lyric line. The automated browser test checks solo/full-choir presets, live lyric/beat cues and progression through both systems.
+- Not included yet: direct MuseScore `.mscz` import. The browser parser remains a first implementation; unusual notation constructs still need separate validation.
+
+GitHub Actions builds this static client. The site address is `https://drfoxi14.github.io/midi-mp4/`. GitHub Pages uses static hosting only; there is no remote score-processing backend.
+
+## Hosted web test
+
+The FastAPI service can serve the complete interface and processing API from one Render URL. GitHub Pages is also configured as an optional separate frontend.
+
+See [docs/WEB_TEST_DEPLOYMENT.md](docs/WEB_TEST_DEPLOYMENT.md) for deployment steps.
+
+**Web-mode privacy:** in a hosted test, MusicXML files and SoundFonts you upload are sent to the remote server for processing. Use only test material you are allowed to upload. The hosted API uses a shared access key and is not a production multi-user service.
+
+
+**Hosted neural-singing limitation:** the Render test deployment does not run the companion OpenUtau Core API. Automatic DiffSinger WAV rendering is available only when that companion is installed locally and reachable; hosted web sessions may use imported WAV stems or the instrumental preview fallback.

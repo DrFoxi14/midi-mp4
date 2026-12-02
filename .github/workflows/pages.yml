@@ -1,0 +1,85 @@
+name: Build and deploy MIDI-MP4 Browser Studio
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "package.json"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "package.json"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: midi-mp4-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install browser dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Check browser JavaScript syntax
+        run: node --check web/browser/app.js
+
+      - name: Build static browser app
+        run: |
+          mkdir -p _site/assets _site/vendor
+          cp web/browser/index.html _site/index.html
+          cp web/browser/styles.css _site/assets/styles.css
+          cp web/browser/demo-satb.musicxml _site/demo-satb.musicxml
+          cp node_modules/opensheetmusicdisplay/build/opensheetmusicdisplay.min.js _site/vendor/osmd.js
+          npm run build:browser
+          touch _site/.nojekyll
+
+      - name: Verify static output
+        run: |
+          test -s _site/index.html
+          test -s _site/assets/app.js
+          test -s _site/assets/styles.css
+          test -s _site/vendor/osmd.js
+          test -s _site/demo-satb.musicxml
+          ! grep -R -E 'api/(scores|health|access-check)|api-base-url|api-access-key' _site
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy Browser Studio
+        id: deployment
+        uses: actions/deploy-pages@v4
