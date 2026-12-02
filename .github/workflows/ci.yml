@@ -82,5 +82,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-      - name: Build the complete online runtime
+      - name: Build the complete CPU online runtime
         run: docker buildx build --load --file cloud/Dockerfile --tag midi-mp4-online:ci .
+      - name: Render and validate four real SATB MP4 files
+        run: |
+          docker run --rm --entrypoint python midi-mp4-online:ci tests/cloud_render_smoke.py
