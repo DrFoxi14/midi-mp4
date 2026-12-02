@@ -75,9 +75,10 @@ def validate_vocal_wav(path: Path) -> dict[str, Any]:
 
 
 def stem_metadata(stems_dir: Path, voice: str) -> dict[str, Any] | None:
-    path = vocal_stem_path(stems_dir, voice)
+    # Metadata is read independently from the audio file so inventory/status
+    # can detect an orphaned sidecar when its WAV was deleted or truncated.
     meta_path = vocal_stem_metadata_path(stems_dir, voice)
-    if not path.is_file() or not meta_path.is_file():
+    if not meta_path.is_file():
         return None
     try:
         result = json.loads(meta_path.read_text(encoding="utf-8"))
