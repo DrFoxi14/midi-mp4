@@ -2019,6 +2019,62 @@ async def upload_vocal_stem_pack(
         shutil.rmtree(staging_root, ignore_errors=True)
 
 
+def _replace_vocal_stem_pair(
+    staged_wav: Path,
+    staged_metadata: Path,
+    target_wav: Path,
+    target_metadata: Path,
+) -> None:
+    """Replace a WAV and its sidecar as one rollback-safe filesystem operation."""
+    backup_id = uuid.uuid4().hex
+    backup_wav = target_wav.parent / (".backup-wav-" + backup_id + ".tmp")
+    backup_metadata = target_metadata.parent / (".backup-meta-" + backup_id + ".tmp")
+    had_wav = target_wav.is_file()
+    had_metadata = target_metadata.is_file()
+    wav_backup_ready = False
+    metadata_backup_ready = False
+    wav_replaced = False
+    metadata_replaced = False
+    rollback_failed = False
+    try:
+        if had_wav:
+            shutil.copy2(target_wav, backup_wav)
+            wav_backup_ready = True
+        if had_metadata:
+            shutil.copy2(target_metadata, backup_metadata)
+            metadata_backup_ready = True
+
+        staged_wav.replace(target_wav)
+        wav_replaced = True
+        staged_metadata.replace(target_metadata)
+        metadata_replaced = True
+    except OSError:
+        # Restore every path already replaced. Leave untouched originals alone
+        # when backup creation itself was the operation that failed.
+        if wav_replaced:
+            try:
+                if had_wav and wav_backup_ready and backup_wav.is_file():
+                    backup_wav.replace(target_wav)
+                else:
+                    target_wav.unlink(missing_ok=True)
+            except OSError:
+                rollback_failed = True
+        if metadata_replaced:
+            try:
+                if had_metadata and metadata_backup_ready and backup_metadata.is_file():
+                    backup_metadata.replace(target_metadata)
+                else:
+                    target_metadata.unlink(missing_ok=True)
+            except OSError:
+                rollback_failed = True
+        raise
+    finally:
+        # Keep a backup for manual recovery if the filesystem also rejected rollback.
+        if not rollback_failed:
+            backup_wav.unlink(missing_ok=True)
+            backup_metadata.unlink(missing_ok=True)
+
+
 @app.post("/api/scores/{score_id}/vocal-stems/{voice}")
 async def upload_vocal_stem(
     score_id: str,
@@ -2065,8 +2121,13 @@ async def upload_vocal_stem(
             **info,
         }
         meta_temp.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp_path.replace(final_path)
-        meta_temp.replace(meta_path)
+        try:
+            _replace_vocal_stem_pair(temp_path, meta_temp, final_path, meta_path)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Nu am putut salva atomic stemul vocal local; versiunea anterioară a fost restaurată.",
+            ) from exc
         return {
             "uploaded": True,
             "voice": voice,
@@ -2083,6 +2144,8 @@ async def upload_vocal_stem(
     finally:
         await file.close()
         temp_path.unlink(missing_ok=True)
+        if "meta_temp" in locals():
+            meta_temp.unlink(missing_ok=True)
 
 
 @app.delete("/api/scores/{score_id}/vocal-stems/{voice}")

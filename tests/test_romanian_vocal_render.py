@@ -200,3 +200,54 @@ def test_vocal_stem_mutations_are_blocked_while_video_render_is_running(tmp_path
     assert single_upload.status_code == 409
     assert pack_upload.status_code == 409
     assert delete_stem.status_code == 409
+
+
+def test_single_vocal_stem_upload_rolls_back_old_pair_if_metadata_replace_fails(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    main_module._commit_generated_vocal_stems(
+        record,
+        {"Soprano": _wav_bytes()},
+        100.0,
+        {"Soprano": "female-ro"},
+    )
+    stems_dir = tmp_path / "vocal-stems"
+    wav_path = main_module.vocal_stem_path(stems_dir, "Soprano")
+    metadata_path = main_module.vocal_stem_metadata_path(stems_dir, "Soprano")
+    old_wav = wav_path.read_bytes()
+    old_metadata = metadata_path.read_bytes()
+
+    monkeypatch.setattr(main_module, "get_score", lambda _score_id: record)
+    original_replace = Path.replace
+
+    def fail_new_metadata_replace(self, target):
+        target_path = Path(target)
+        if self.name.startswith(".metadata-") and target_path == metadata_path:
+            raise OSError("simulated metadata rename failure")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_new_metadata_replace)
+    response = TestClient(main_module.app).post(
+        "/api/scores/test-score/vocal-stems/Soprano?reference_bpm=110",
+        files={"file": ("new-soprano.wav", _wav_bytes(), "audio/wav")},
+    )
+
+    assert response.status_code == 500
+    assert wav_path.read_bytes() == old_wav
+    assert metadata_path.read_bytes() == old_metadata
+
+
+def test_single_vocal_stem_upload_replaces_audio_and_metadata_together(tmp_path, monkeypatch):
+    record = _record(tmp_path)
+    monkeypatch.setattr(main_module, "get_score", lambda _score_id: record)
+    response = TestClient(main_module.app).post(
+        "/api/scores/test-score/vocal-stems/Soprano?reference_bpm=110",
+        files={"file": ("new-soprano.wav", _wav_bytes(), "audio/wav")},
+    )
+    assert response.status_code == 200
+    stems_dir = tmp_path / "vocal-stems"
+    metadata = json.loads(
+        main_module.vocal_stem_metadata_path(stems_dir, "Soprano").read_text(encoding="utf-8")
+    )
+    assert metadata["reference_bpm"] == 110.0
+    assert metadata["source_filename"] == "new-soprano.wav"
+    assert main_module.list_vocal_stems(stems_dir, ["Soprano"])["all_usable"] is True
