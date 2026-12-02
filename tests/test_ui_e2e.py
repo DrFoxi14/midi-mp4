@@ -122,7 +122,7 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
             soprano_mixer.evaluate("(el) => { el.value = '65'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }")
             page.wait_for_function(
                 "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(r => r.json()).then(settings => settings.values?.Soprano === 65)",
-                score_id,
+                arg=score_id,
                 timeout=15_000,
             )
             saved_levels = page.evaluate(
@@ -152,7 +152,7 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
             )
             page.wait_for_function(
                 "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(r => r.json()).then(settings => settings.values?.Bass === 50)",
-                score_id,
+                arg=score_id,
                 timeout=15_000,
             )
             base_levels = page.evaluate(
