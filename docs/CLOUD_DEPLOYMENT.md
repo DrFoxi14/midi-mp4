@@ -1,71 +1,66 @@
-# MIDI-MP4 Online — no-card deployment architecture
+# MIDI-MP4 — free proof first, Mac runtime after validation
 
-## Hard requirements
+## Non-negotiable constraint
 
-This project must not require a credit card, a paid plan, billing activation, a paid trial or a spending commitment. Do not configure or deploy Modal, Cloudflare R2, paid Containers, paid GPU workers or any other paid compute/storage provider.
+No credit card, no subscription, no billing activation, no paid trial and no paid cloud provider. Modal and Cloudflare R2 are excluded. We do not need to deploy a permanent cloud service to prove that the rendering pipeline works.
 
-The earlier Modal design is discontinued and its automatic deployment workflow has been removed.
+## Phase 1 — free, reproducible proof
 
-## Selected no-card architecture (implementation in progress)
+The public GitHub Actions runner builds the pinned CPU Docker image and runs `tests/cloud_render_smoke.py` against the repository's public SATB demo score. The smoke test:
 
-### 1. Browser interface
+1. Imports the MusicXML through the real FastAPI upload endpoint.
+2. Confirms all four SATB voices are detected in the correct order.
+3. Runs the real video renderer for Soprano, Alto, Tenor and Bass.
+4. Packages the four generated MP4 files into one ZIP.
+5. Checks every MP4 with FFprobe and confirms it has a playable duration.
+6. Publishes the demo ZIP as a public CI artifact for one day, so the output can be inspected.
 
-GitHub Pages hosts the interface. Users open the web app in a browser; no desktop software, local Python, MuseScore installation or terminal is required.
+This is a fixed public test fixture only. It does not accept private user uploads, store personal scores or expose a public rendering API. The public runner is temporary and uses CPU; there is no GPU and no always-on server.
 
-### 2. Lightweight job coordinator
+The current automated smoke test intentionally uses the instrumental synth fallback because no DiffSinger voicebank is bundled. It proves score import, SATB separation, synchronized score-video rendering, ZIP packaging and playable MP4 output. It does **not** prove human vocal quality.
 
-A Cloudflare Worker on the Workers Free plan accepts authenticated job requests, stores short-lived job metadata and encrypted chunks in Workers KV, and dispatches a GitHub Actions workflow. The Worker does not render audio/video. Workers Free has a published limit of 100,000 requests/day and 10 ms CPU per invocation; Workers KV is included in Free with daily quotas. The coordinator must stay within these limits.
+## Phase 2 — validate human voices
 
-No R2 bucket or R2 subscription is used. R2's setup flow requires adding an R2 subscription, so it is explicitly excluded.
+Human-sounding vocals require a compatible DiffSinger voicebank whose license permits the intended use. No proprietary bank, singer weights or vocoder are bundled in this repository. A real vocal test must use a voicebank supplied by the owner and must confirm:
 
-### 3. Ephemeral rendering worker
+- the bank is detected by OpenUtau Core;
+- Romanian phonemes are supported or approximations are clearly reported;
+- each SATB part produces a valid WAV;
+- the corresponding video uses the singing WAV rather than instrumental fallback;
+- pronunciation, timing, voice quality and mix are acceptable by listening.
 
-A standard GitHub-hosted Linux runner on this public repository builds and runs the pinned cloud Docker image. GitHub documents standard runners on public repositories as free and unlimited; the standard Ubuntu runner currently has 4 CPUs, 16 GB RAM and 14 GB SSD. There is no GPU. DiffSinger must therefore use the CPU ONNX runtime and may render slowly.
+No claim of natural Romanian singing is made until this test passes.
 
-The runner is temporary and exists only while a job is processing. It is not a permanent web server and has no persistent disk after the workflow ends.
+## Phase 3 — move the complete renderer to the user's Mac
 
-### 4. Privacy and data transport
+If the free CI output is good enough, the same pinned rendering stack can be run locally on the user's MacBook. In that arrangement:
 
-This repository is public. Consequently, raw score files, raw voicebanks, unencrypted video/audio exports and user secrets must never be committed to Git, attached to public issues, printed in Actions logs or uploaded as readable workflow artifacts.
+- the browser interface connects to a FastAPI service on the Mac;
+- MuseScore, OpenUtau Core/DiffSinger, Verovio, Chromium and FFmpeg run locally;
+- source scores, voicebanks, stems and exports remain on the Mac;
+- no cloud storage, cloud compute, card, subscription or remote service is required;
+- the Mac can use its available CPU/RAM for rendering; GPU acceleration is a separate engineering task and must not be assumed for ONNX models without validation.
 
-The intended data path is:
-1. The browser encrypts each input file using WebCrypto before upload.
-2. Encrypted chunks are stored temporarily in Workers KV (maximum 25 MiB per KV value, 1 GB account storage on Free).
-3. The Worker triggers a workflow with a random job ID; no score content or encryption key is sent in workflow inputs.
-4. The runner authenticates to the Worker, retrieves the encryption key and encrypted chunks, then decrypts them only in its temporary workspace.
-5. The runner renders the score with MuseScore, OpenUtau Core/DiffSinger, Verovio, Chromium and FFmpeg.
-6. Outputs are encrypted before being uploaded as GitHub Actions artifacts.
-7. The browser downloads the encrypted result through the Worker and decrypts it locally with the job key.
-8. Temporary KV chunks and job secrets are deleted after expiration; runner workspaces disappear when the job ends.
-
-This encryption flow is a design requirement, not yet a completed or security-audited implementation. The app must not advertise private cloud rendering until encryption, access control, cleanup and artifact-download tests pass.
-
-## Free-tier limits and user-visible behavior
-
-- No GPU: CPU DiffSinger rendering can be substantially slower than GPU inference.
-- GitHub artifacts on a Free account have limited storage; use short retention (one day) and enforce an output-size cap. The user must download the result before it expires.
-- Workers Free and KV Free enforce request, CPU, read/write and storage quotas. When a quota is reached, the job must fail closed with a clear message; it must never silently switch to a paid plan.
-- A GitHub Actions runner is not an always-on instance. Every render is a queued, on-demand job.
-- Persistent multi-score cloud library and permanent file retention are not part of this initial free architecture.
-- User-supplied DiffSinger voicebanks are still needed for human-sounding vocals. No proprietary bank or model weights are bundled.
+The existing `run-macos.command` and `run-openutau-api.command` scripts are the starting point. Before calling the Mac setup complete, verify compatible .NET runtime requirements, Python/Node dependencies, MuseScore CLI, OpenUtau Core API and DiffSinger ONNX runtime on Apple Silicon. The current Linux container is not itself a native macOS build.
 
 ## Current implementation status
 
 - [x] Browser Studio published on GitHub Pages.
-- [x] Public-repository CI tests the local workstation and browser app.
-- [x] Cloud Docker image builds successfully in GitHub Actions.
-- [x] Modal deploy workflow and Modal runtime file removed from the cloud branch.
-- [ ] Cloudflare Worker coordinator, Workers KV binding and authenticated job API.
-- [ ] Browser-side encrypted chunk upload and encrypted artifact download.
-- [ ] GitHub Actions on-demand runner workflow with runner-to-Worker authentication.
-- [ ] Runner script that starts OpenUtau Core, imports the score, renders DiffSinger stems and creates the per-voice video ZIP.
-- [ ] Output encryption, expiry cleanup, size limits and security tests.
-- [ ] End-to-end test from GitHub Pages upload to a real four-voice result.
+- [x] Conductor workstation integrated into `main`.
+- [x] Mixer save concurrency issue fixed and covered by tests.
+- [x] Paid Modal runtime and deploy workflow removed.
+- [x] Public SATB MusicXML fixture available.
+- [x] CI workflow builds the pinned CPU runtime and runs a real four-video smoke test.
+- [x] Smoke output is retained as a one-day GitHub Actions artifact for inspection.
+- [ ] Confirm latest CI run passes the actual four-video container smoke test.
+- [ ] Inspect and listen to the generated ZIP artifact.
+- [ ] Test a licensed DiffSinger voicebank for genuine human-sounding vocals.
+- [ ] Validate the complete native Apple Silicon setup and local launch scripts.
 
-## References
+## Important limits
 
-- [GitHub Actions billing](https://docs.github.com/en/actions/concepts/billing-and-usage): standard runners for public repositories are free.
-- [GitHub-hosted runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners): standard Linux runner resources.
-- [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/): Workers Free quotas.
-- [Cloudflare Workers KV pricing](https://developers.cloudflare.com/kv/platform/pricing/): KV included with Free plan.
-- [Cloudflare R2 setup](https://developers.cloudflare.com/r2/get-started/): R2 requires a subscription checkout and is not used.
+- CI smoke test uses a public fixture, not private uploads.
+- CPU rendering may be slow; that is acceptable for the first proof.
+- No permanent hosted service is planned.
+- The smoke-test ZIP expires after one day, so download it while the workflow artifact is available.
+- The user should not upload private scores or voicebanks to this public repository.
