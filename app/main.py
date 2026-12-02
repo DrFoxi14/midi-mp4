@@ -514,6 +514,28 @@ def _validate_voice_volumes(value: object, available_voices: set[str]) -> dict[s
         result[voice_name] = level
     return result
 
+def _storage_disclosure() -> dict[str, str]:
+    """Describe where the app processes and stores exports in this deployment."""
+    if os.environ.get("MIDI_MP4_DEPLOYMENT_MODE", "").strip().casefold() == "online":
+        return {
+            "mode": "cloud",
+            "privacy": (
+                "Uploaded to and processed/stored in the private cloud workspace configured "
+                "for this MIDI-MP4 deployment. Files are kept on its persistent volume; "
+                "the workspace operator controls access and deletion."
+            ),
+            "generated_label": "Generat și stocat în spațiul cloud privat al instanței MIDI-MP4.",
+        }
+    return {
+        "mode": "instance",
+        "privacy": (
+            "Generated on the MIDI-MP4 instance running the app; MIDI-MP4 does not send "
+            "source scores or vocal WAVs to a third-party cloud service."
+        ),
+        "generated_label": "Generat pe instanța care rulează MIDI-MP4.",
+    }
+
+
 def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution: str,
                           include_videos: bool, volume_by_voice: dict[str, int]) -> Path:
     """Build an offline ZIP with per-voice audio, MIDI, score, annotations and QA report."""
@@ -534,11 +556,13 @@ def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution:
     package_path = exports_dir / f"{safe_title}-rehearsal-pack.zip"
     build_dir = record.directory / ("pack-work-" + uuid.uuid4().hex)
     build_dir.mkdir(parents=False, exist_ok=False)
+    storage_notice = _storage_disclosure()
     manifest = {
         "title": score.title, "source_name": record.original_name,
         "reference_bpm": float(reference_bpm), "voices": voices,
         "include_videos": include_videos, "files": [],
-        "privacy": "Generated locally; source scores are not uploaded to a cloud service.",
+        "storage_mode": storage_notice["mode"],
+        "privacy": storage_notice["privacy"],
     }
     try:
         analysis = analyze_score(score)
@@ -656,7 +680,7 @@ def _build_rehearsal_pack(record: ScoreRecord, reference_bpm: float, resolution:
                 "Stem-uri vocale WAV importate: " + (", ".join(imported_vocal_stems) or "niciunul") + ".",
                 "Vocile cu stem importat folosesc înregistrarea WAV; partidele fără stem folosesc sintetizatorul local.",
                 "Verifică analysis/preflight.json; alertele sunt orientative și nu modifică partitura.",
-                "Generat local.",
+                storage_notice["generated_label"],
             ]
             archive.writestr("README.txt", "\n".join(guide))
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -705,6 +729,7 @@ def _build_voice_video_pack(
     work_dir = archive_path.parent / (".voice-videos-" + uuid.uuid4().hex)
     work_dir.mkdir(parents=False, exist_ok=False)
 
+    storage_notice = _storage_disclosure()
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "title": score.title,
@@ -717,7 +742,8 @@ def _build_voice_video_pack(
             "imported_singing_wav": "Voce cântată importată din OpenUtau/DiffSinger sau alt renderer vocal.",
             "instrumental_synth_fallback": "Nu există un WAV cântat valid pentru această voce; audio-ul folosește synth-ul instrumental local.",
         },
-        "privacy": "Generated locally. Score files and vocal WAVs are not uploaded to a cloud service.",
+        "storage_mode": storage_notice["mode"],
+        "privacy": storage_notice["privacy"],
     }
 
     try:
@@ -782,7 +808,7 @@ def _build_voice_video_pack(
                     "Dacă există un WAV cântat importat și valid, acesta este folosit.",
                     "Dacă nu există un WAV cântat pentru voce, audio-ul este synth instrumental, nu voce umană.",
                     "Verifică manifest.json pentru sursa audio folosită de fiecare videoclip.",
-                    "Fișierele au fost generate în cloud.",
+                    storage_notice["generated_label"],
                 ]),
             )
         return archive_path
