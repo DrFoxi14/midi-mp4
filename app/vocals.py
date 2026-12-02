@@ -168,29 +168,71 @@ def vocal_engine_status() -> dict[str, Any]:
     ])
     openutau = next((path for path in candidates if path.exists()), None)
 
-    singer_dirs = []
+    # OpenUtau on macOS stores its Core data under ~/Library/OpenUtau,
+    # not ~/Library/Application Support/OpenUtau. Include the legacy and
+    # user-configured AdditionalSingerPath roots as well.
+    xdg_data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_dirs = [
+        home / "Library" / "OpenUtau",
+        Path(xdg_data_home).expanduser() / "OpenUtau" if xdg_data_home else home / ".local" / "share" / "OpenUtau",
+        home / ".local" / "share" / "OpenUtau",
+        home / ".local" / "share" / "openutau",
+        home / ".config" / "OpenUtau",
+        home / "Library" / "Application Support" / "OpenUtau",
+    ]
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        data_dirs.insert(0, Path(appdata).expanduser() / "OpenUtau")
+
+    singer_dirs: list[Path] = []
     configured_singers = os.environ.get("MIDI_MP4_OPENUTAU_SINGERS", "").strip()
     if configured_singers:
         singer_dirs.append(Path(configured_singers).expanduser())
-    singer_dirs.extend([
-        home / "Library" / "Application Support" / "OpenUtau" / "Singers",
-        home / ".local" / "share" / "OpenUtau" / "Singers",
-        home / ".config" / "OpenUtau" / "Singers",
-        home / ".local" / "share" / "openutau" / "Singers",
-    ])
-    singer_root = next((path for path in singer_dirs if path.is_dir()), None)
-    singer_count = 0
-    if singer_root:
+    for data_dir in data_dirs:
+        singer_dirs.extend([
+            data_dir / "Singers",
+            data_dir / "Content" / "Singers",
+        ])
+        preferences_path = data_dir / "prefs.json"
         try:
-            singer_count = sum(
-                1 for child in singer_root.iterdir()
-                if child.is_dir() and (
-                    (child / "character.txt").is_file()
-                    or (child / "character.yaml").is_file()
-                )
-            )
+            preferences = json.loads(preferences_path.read_text(encoding="utf-8"))
+            additional = str(preferences.get("AdditionalSingerPath") or "").strip()
+            if additional:
+                singer_dirs.append(Path(additional).expanduser())
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+            pass
+
+    unique_roots: list[Path] = []
+    seen_roots: set[str] = set()
+    for path in singer_dirs:
+        if not path.is_dir():
+            continue
+        try:
+            key = str(path.resolve())
         except OSError:
-            singer_count = 0
+            key = str(path)
+        if key not in seen_roots:
+            unique_roots.append(path)
+            seen_roots.add(key)
+
+    singer_root: Path | None = None
+    singer_banks: set[str] = set()
+    for root in unique_roots:
+        root_banks: set[str] = set()
+        try:
+            for pattern in ("character.txt", "character.yaml"):
+                for character_file in root.rglob(pattern):
+                    if character_file.is_file():
+                        try:
+                            root_banks.add(str(character_file.parent.resolve()))
+                        except OSError:
+                            root_banks.add(str(character_file.parent))
+        except OSError:
+            continue
+        if root_banks and singer_root is None:
+            singer_root = root
+        singer_banks.update(root_banks)
+    singer_count = len(singer_banks)
 
     return {
         "engine": "OpenUtau + compatible singing voicebank",
@@ -200,11 +242,11 @@ def vocal_engine_status() -> dict[str, Any]:
         "singer_bank_directory": str(singer_root) if singer_root else None,
         "headless_render_available": False,
         "message": (
-            "OpenUtau a fost detectat. Randarea vocală se face în interfața OpenUtau "
-            "cu un singer/voicebank compatibil; MIDI-MP4 importă apoi WAV-urile rezultate."
+            "OpenUtau desktop a fost detectat pentru fallback-ul manual. "
+            "Starea randării vocale automate prin OpenUtau Core API este afișată separat."
             if openutau else
-            "OpenUtau nu a fost detectat automat. Poți exporta proiectul oricum; "
-            "pentru voci neuronale ai nevoie de OpenUtau și de voicebank-uri compatibile."
+            "OpenUtau desktop nu a fost detectat automat. Poți folosi proiectul USTX "
+            "cu serviciul OpenUtau Core API sau poți instala aplicația desktop pentru fallback manual."
         ),
     }
 

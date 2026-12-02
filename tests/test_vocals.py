@@ -105,3 +105,62 @@ def test_stale_vocal_stem_is_reported_and_never_reused(tmp_path):
     # If the only imported stem is stale, the mixer returns None so callers use
     # the corrected score's local synthesizer instead of stale recorded audio.
     assert vocals.mix_vocal_audio(_score(), stems, ["Bass"], 100) is None
+
+
+def test_vocal_engine_status_discovers_the_standard_macos_openutau_path(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    singers = home / "Library" / "OpenUtau" / "Singers"
+    bank = singers / "NeoDIVA"
+    bank.mkdir(parents=True)
+    (bank / "character.txt").write_text("name=NeoDIVA", encoding="utf-8")
+
+    monkeypatch.setattr(vocals.Path, "home", staticmethod(lambda: home))
+    monkeypatch.delenv("MIDI_MP4_OPENUTAU_SINGERS", raising=False)
+    monkeypatch.delenv("MIDI_MP4_OPENUTAU", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(vocals.shutil, "which", lambda _command: None)
+
+    status = vocals.vocal_engine_status()
+    assert status["singer_bank_count"] == 1
+    assert status["singer_bank_directory"] == str(singers)
+
+
+def test_vocal_engine_status_includes_additional_singer_path(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    data_dir = home / "Library" / "OpenUtau"
+    data_dir.mkdir(parents=True)
+    extra = tmp_path / "extra-singers"
+    bank = extra / "nested" / "RomanianBank"
+    bank.mkdir(parents=True)
+    (bank / "character.yaml").write_text("name: Romanian Bank", encoding="utf-8")
+    (data_dir / "prefs.json").write_text(
+        json.dumps({"AdditionalSingerPath": str(extra)}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(vocals.Path, "home", staticmethod(lambda: home))
+    monkeypatch.delenv("MIDI_MP4_OPENUTAU_SINGERS", raising=False)
+    monkeypatch.delenv("MIDI_MP4_OPENUTAU", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(vocals.shutil, "which", lambda _command: None)
+
+    status = vocals.vocal_engine_status()
+    assert status["singer_bank_count"] == 1
+    assert status["singer_bank_directory"] == str(extra)
+
+
+def test_vocal_engine_status_handles_no_installed_singer_roots(tmp_path, monkeypatch):
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    monkeypatch.setattr(vocals.Path, "home", staticmethod(lambda: home))
+    monkeypatch.delenv("MIDI_MP4_OPENUTAU_SINGERS", raising=False)
+    monkeypatch.delenv("MIDI_MP4_OPENUTAU", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(vocals.shutil, "which", lambda _command: None)
+
+    status = vocals.vocal_engine_status()
+    assert status["singer_bank_count"] == 0
+    assert status["singer_bank_directory"] is None
