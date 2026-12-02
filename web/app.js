@@ -1506,10 +1506,10 @@
     if (state.romanianVocalJobId) {
       throw new Error("Randarea vocilor este deja în curs. Așteaptă să se termine.");
     }
-    const femaleSinger = $("romanian-female-singer").value;
-    const maleSinger = $("romanian-male-singer").value;
+    const femaleSinger = exportSettings.female_singer_id;
+    const maleSinger = exportSettings.male_singer_id;
     if (!femaleSinger || !maleSinger) {
-      throw new Error("Selectează voicebank-ul feminin și masculin pentru generarea cântării.");
+      throw new Error("Selectează voicebank-ul feminin și masculin înainte de exportul video.");
     }
     const startResponse = await fetch(
       "/api/scores/" + encodeURIComponent(state.scoreId) + "/render-romanian-vocals",
@@ -1601,7 +1601,9 @@
       resolution: $("video-resolution").value,
       format: $("voice-video-format").value,
       accept_reflowed_engraving: $("accept-reflowed").checked,
-      volume_by_voice: volumeMapFor("video")
+      volume_by_voice: volumeMapFor("video"),
+      female_singer_id: $("romanian-female-singer").value,
+      male_singer_id: $("romanian-male-singer").value
     };
     $("voice-video-pack-download").hidden = true;
     $("voice-video-progress").value = 0;
