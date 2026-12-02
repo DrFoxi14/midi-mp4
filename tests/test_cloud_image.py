@@ -11,6 +11,8 @@ def test_cloud_dockerfile_uses_supported_dotnet_and_verified_musescore():
     assert "mcr.microsoft.com/dotnet/sdk:10.0-bookworm-slim" in dockerfile
     assert "mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim" in dockerfile
     assert "net10.0" in dockerfile
+    assert "Microsoft.ML.OnnxRuntime.Gpu.Linux/Microsoft.ML.OnnxRuntime" in dockerfile
+    assert "libfuse2" in dockerfile.split("FROM python:")[0]
     assert 'Microsoft.AspNetCore.OpenApi" Version="10.0.15"' in dockerfile
     assert "MuseScore-Studio-4.7.7.261109195-x86_64.AppImage" in dockerfile
     assert "8597105814359676483807ce4c4051eaf439bd723ebccaa9160632f56c05a02d" in dockerfile

@@ -5,7 +5,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0-bookworm-slim AS openutau-build
 
 ARG OPENUTAU_API_COMMIT=d495ce6287ce53523d7629258f9c052d9ba06656
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates libfuse2 \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone https://github.com/stuffed-cat/openutau-api.git /src/openutau-api \
     && git -C /src/openutau-api checkout --detach ${OPENUTAU_API_COMMIT} \
@@ -17,7 +17,11 @@ RUN git clone https://github.com/stuffed-cat/openutau-api.git /src/openutau-api 
 WORKDIR /src/openutau-api
 RUN sed -i 's/<TargetFramework>net8.0<\//<TargetFramework>net10.0<\//; s/Microsoft.AspNetCore.OpenApi" Version="8.0.25"/Microsoft.AspNetCore.OpenApi" Version="10.0.15"/' \
     src/OpenUtau.Api/OpenUtau.Api.csproj \
+    && sed -i 's/Microsoft.ML.OnnxRuntime.Gpu.Linux/Microsoft.ML.OnnxRuntime/' \
+    third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
     && grep -q '<TargetFramework>net10.0</TargetFramework>' src/OpenUtau.Api/OpenUtau.Api.csproj \
+    && grep -q 'Microsoft.ML.OnnxRuntime" Version="1.24.4"' third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
+    && ! grep -q 'Microsoft.ML.OnnxRuntime.Gpu.Linux' third_party/openutau/OpenUtau.Core/OpenUtau.Core.csproj \
     && dotnet restore src/OpenUtau.Api/OpenUtau.Api.csproj \
     && dotnet publish src/OpenUtau.Api/OpenUtau.Api.csproj -c Release --no-restore -o /opt/openutau
 
