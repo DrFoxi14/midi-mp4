@@ -1373,6 +1373,7 @@
     try {
       await jsonRequest("/api/user-settings/concert", {
         method: "PUT",
+        keepalive: true,
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
           setlist: state.setlist,

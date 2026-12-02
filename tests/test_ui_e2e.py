@@ -119,9 +119,14 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
             assert all(part["uploaded"] for part in vocal_status["voices"])
 
             soprano_mixer = page.locator('#voice-mixer .voice-volume[data-voice="Soprano"]')
-            soprano_mixer.evaluate("(el) => { el.value = '65'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
+            soprano_mixer.evaluate("(el) => { el.value = '65'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }")
+            page.wait_for_function(
+                "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(r => r.json()).then(settings => settings.values?.Soprano === 65)",
+                score_id,
+                timeout=15_000,
+            )
             saved_levels = page.evaluate(
-                "(id) => JSON.parse(localStorage.getItem('midi-mp4-mixer-levels:' + id) || '{}')",
+                "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(r => r.json()).then(settings => settings.values || {})",
                 score_id,
             )
             assert saved_levels["Soprano"] == 65
@@ -143,10 +148,15 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
 
             # Base, video and audio mixers are independent until copied/pasted.
             page.locator('#voice-mixer .voice-volume[data-voice="Bass"]').evaluate(
-                "(el) => { el.value = '50'; el.dispatchEvent(new Event('input', { bubbles: true })); }"
+                "(el) => { el.value = '50'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }"
+            )
+            page.wait_for_function(
+                "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(r => r.json()).then(settings => settings.values?.Bass === 50)",
+                score_id,
+                timeout=15_000,
             )
             base_levels = page.evaluate(
-                "(id) => JSON.parse(localStorage.getItem('midi-mp4-mixer-levels:' + id + ':base') || '{}')",
+                "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(r => r.json()).then(settings => settings.values || {})",
                 score_id,
             )
             assert base_levels["Bass"] == 50
@@ -154,7 +164,7 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
             page.locator('#video-voice-mixer button', has_text="Lipește mixul copiat").click()
             assert page.locator('#video-voice-mixer .voice-volume[data-voice="Bass"]').input_value() == "50"
             page.locator('#video-voice-mixer .voice-volume[data-voice="Bass"]').evaluate(
-                "(el) => { el.value = '55'; el.dispatchEvent(new Event('input', { bubbles: true })); }"
+                "(el) => { el.value = '55'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }"
             )
             assert page.locator('#voice-mixer .voice-volume[data-voice="Bass"]').input_value() == "50"
             assert page.locator('#video-voice-mixer .voice-volume[data-voice="Bass"]').input_value() == "55"
@@ -235,9 +245,9 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
                 timeout=15_000,
             )
             assert page.evaluate(
-                "(id) => localStorage.getItem('midi-mp4-mixer-levels:' + id)",
+                "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(response => response.status)",
                 score_id,
-            ) is None
+            ) == 404
             assert list(data_root.iterdir()) == []
             assert browser_errors == [], "Unexpected JavaScript runtime errors: " + "; ".join(browser_errors)
             browser.close()
