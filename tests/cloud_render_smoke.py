@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory(prefix="midi-mp4-cloud-smoke-") as temp_dir:
 
     archive_path = Path(temp_dir) / "smoke-output.zip"
     archive_path.write_bytes(download.content)
+    artifact_dir = Path(os.environ.get("MIDI_MP4_SMOKE_ARTIFACT_DIR", "/tmp/midi-mp4-smoke-artifacts"))
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    (artifact_dir / "midi-mp4-satb-smoke.zip").write_bytes(download.content)
     with zipfile.ZipFile(archive_path) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         videos = [item for item in manifest["videos"]]
