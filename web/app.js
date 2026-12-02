@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { scoreId: null, score: null, vocalProjectId: null, romanianVocalJobId: null, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
+  const state = { scoreId: null, score: null, vocalProjectId: null, romanianVocalJobId: null, voiceVideoPreparing: false, osmd: null, scoreResizeObserver: null, audioUrl: null, videoMixUrl: null, workflowStep: 1, animating: false, lastCursorQ: 0, health: null, videoJobId: null, highlightedNotes: [], measures: [], annotations: [], setlist: [], activeSetlistId: null, autoAdvanceInProgress: false, setlistPlaybackActive: false, playingSetlistItemId: null, loop: { active: false, processing: false, startQ: 0, endQ: 0 }, progression: { active: false, target: 120, step: 5 } };
   const dropzone = $("dropzone");
   const fileInput = $("file-input");
   const uploadStatus = $("upload-status");
@@ -21,7 +21,7 @@
   function canExportVideo() {
     return Boolean(state.scoreId && state.health && state.health.video_export_available
       && $("accept-reflowed").checked && !state.videoJobId && !state.voiceVideoJobId
-      && !state.romanianVocalJobId);
+      && !state.romanianVocalJobId && !state.voiceVideoPreparing);
   }
   function updateVideoExportAvailability() {
     const button = $("export-video");
@@ -1591,6 +1591,7 @@
       $("voice-video-pack-status").textContent = "Bifează mai întâi confirmarea privind rearanjarea partiturii.";
       return;
     }
+    state.voiceVideoPreparing = true;
     const button = $("export-voice-videos");
     const scoreId = state.scoreId;
     // Freeze the export configuration so singer WAVs and the video cannot drift
@@ -1652,11 +1653,13 @@
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Nu am putut porni randarea videoclipurilor pe voci.");
       state.voiceVideoJobId = result.job_id;
+      state.voiceVideoPreparing = false;
       button.textContent = "Se randează videoclipurile…";
       $("voice-video-pack-status").textContent = "Etapa 2/2 · randarea locală a videoclipurilor pentru fiecare voce a început.";
       updateVideoExportAvailability();
       pollVoiceVideoPackJob();
     } catch (err) {
+      state.voiceVideoPreparing = false;
       $("new-score").disabled = false;
       $("voice-video-pack-status").textContent = err.message || String(err);
       button.textContent = "↓ Generează voci umane + toate videoclipurile";
@@ -2359,7 +2362,7 @@
         state.scoreId && $("romanian-female-singer")?.value && $("romanian-male-singer")?.value
       );
       automaticButton.disabled = !ready || Boolean(state.romanianVocalJobId)
-        || Boolean(state.voiceVideoJobId) || Boolean(state.videoJobId);
+        || Boolean(state.voiceVideoJobId) || Boolean(state.videoJobId) || state.voiceVideoPreparing;
     }
   }
 
@@ -2727,6 +2730,7 @@
     state.vocalProjectId = null;
     state.romanianVocalJobId = null;
     state.vocalStemStatus = null;
+    state.voiceVideoPreparing = false;
     $("remove-vocal-stem").disabled = true;
     $("vocal-stem-file").value = "";
     const ustxDownloadLink = $("vocal-ustx-download");
