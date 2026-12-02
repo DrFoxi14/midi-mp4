@@ -3403,6 +3403,37 @@ def delete_score(score_id: str) -> dict:
         raise HTTPException(status_code=409, detail="Partitura are un export video în curs. Așteaptă să se termine.")
     scores.pop(score_id, None)
     shutil.rmtree(record.directory, ignore_errors=True)
+
+    # Remove deleted scores from the cloud-synced concert setlist so users
+    # never keep broken references when they open the workspace on another device.
+    settings_path = DATA_ROOT / ".concert-settings.json"
+    if settings_path.is_file():
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(settings, dict):
+                items = settings.get("setlist", [])
+                if isinstance(items, list):
+                    remaining = [
+                        item for item in items
+                        if not isinstance(item, dict) or item.get("scoreId") != score_id
+                    ]
+                    settings["setlist"] = remaining
+                    valid_ids = {
+                        item.get("id") for item in remaining
+                        if isinstance(item, dict) and isinstance(item.get("id"), str)
+                    }
+                    if settings.get("active_setlist_id") not in valid_ids:
+                        settings["active_setlist_id"] = next(iter(valid_ids), None)
+                    temporary = settings_path.with_suffix(".tmp")
+                    temporary.write_text(
+                        json.dumps(settings, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    temporary.replace(settings_path)
+        except (OSError, json.JSONDecodeError):
+            # Score deletion should not be blocked by a damaged preference file.
+            print("[midi-mp4] Could not prune deleted score from cloud concert setlist.", flush=True)
+
     return {"deleted": True, "score_id": score_id}
 
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")

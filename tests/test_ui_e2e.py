@@ -248,7 +248,9 @@ def test_browser_can_import_export_restore_and_delete_local_score(tmp_path: Path
                 "(id) => fetch('/api/scores/' + id + '/mixer-settings/base').then(response => response.status)",
                 score_id,
             ) == 404
-            assert list(data_root.iterdir()) == []
+            remaining_paths = {path.name for path in data_root.iterdir()}
+            assert remaining_paths <= {".concert-settings.json"}
+            assert not (data_root / score_id).exists()
             assert browser_errors == [], "Unexpected JavaScript runtime errors: " + "; ".join(browser_errors)
             browser.close()
     finally:

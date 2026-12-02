@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 import json
 import zipfile
 
@@ -289,3 +290,38 @@ def test_concert_setlist_rejects_duplicate_ids(tmp_path, monkeypatch):
     )
     assert response.status_code == 422
     assert not (data_root / ".concert-settings.json").exists()
+
+
+def test_deleting_score_prunes_its_cloud_concert_setlist_reference(tmp_path, monkeypatch):
+    data_root = tmp_path / "midi-mp4-data"
+    score_id = "f" * 32
+    remaining_score_id = "e" * 32
+    score_dir = data_root / score_id
+    score_dir.mkdir(parents=True)
+    data_root.mkdir(exist_ok=True)
+    settings_path = data_root / ".concert-settings.json"
+    settings_path.write_text(json.dumps({
+        "setlist": [
+            {"id": "set-deleted", "scoreId": score_id, "title": "Ștearsă", "tempo": 100},
+            {"id": "set-kept", "scoreId": remaining_score_id, "title": "Rămasă", "tempo": 110},
+        ],
+        "active_setlist_id": "set-deleted",
+        "auto_advance": True,
+    }), encoding="utf-8")
+
+    record = SimpleNamespace(directory=score_dir)
+    monkeypatch.setattr(main_module, "DATA_ROOT", data_root)
+    monkeypatch.setattr(main_module, "get_score", lambda _score_id: record)
+    monkeypatch.setattr(main_module, "scores", {score_id: record})
+    monkeypatch.setenv("MIDI_MP4_REQUIRE_LOGIN", "false")
+    monkeypatch.setattr(main_module.app.state, "cloud_volume_commit", None, raising=False)
+
+    response = TestClient(main_module.app).delete(f"/api/scores/{score_id}")
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+    assert not score_dir.exists()
+
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert [item["id"] for item in settings["setlist"]] == ["set-kept"]
+    assert settings["active_setlist_id"] == "set-kept"
+    assert settings["auto_advance"] is True
