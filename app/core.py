@@ -12,7 +12,7 @@ import tempfile
 from typing import Any
 
 import mido
-from music21 import chord, converter, note, stream, tempo
+from music21 import chord, converter, meter, note, stream, tempo
 
 
 SATB = ("Soprano", "Alto", "Tenor", "Bass")
@@ -49,12 +49,22 @@ class NoteEvent:
     is_rest: bool = False
     tie: str | None = None
     measure: int | None = None
+    lyric: str | None = None
+    lyric_syllabic: str | None = None
+    lyric_verse: int | None = None
 
 
 @dataclass
 class TempoEvent:
     start_q: float
     bpm: float
+
+
+@dataclass
+class TimeSignatureEvent:
+    start_q: float
+    numerator: int
+    denominator: int
 
 
 @dataclass
@@ -66,6 +76,7 @@ class ScoreData:
     total_quarters: float
     musicxml_path: str
     voice_order: list[str] | None = None
+    time_signatures: list[TimeSignatureEvent] | None = None
 
     def public_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +85,7 @@ class ScoreData:
             "voice_order": self.voice_order or list(self.part_names.keys()),
             "notes": [asdict(n) for n in self.notes],
             "tempos": [asdict(t) for t in self.tempos],
+            "time_signatures": [asdict(t) for t in (self.time_signatures or [])],
             "total_quarters": self.total_quarters,
             "note_count": sum(1 for n in self.notes if not n.is_rest),
             "voices_found": sorted({n.voice for n in self.notes}),
@@ -101,7 +113,7 @@ def canonical_voice(name: str) -> str | None:
 
 
 def _prepare_musicxml(source: Path, work_dir: Path) -> Path:
-    """Convert .mscz locally with MuseScore; preserve MusicXML as the browser source."""
+    """Prepare a source score; convert MSCZ via MuseScore and MIDI via music21."""
     suffix = source.suffix.lower()
     if suffix == ".mscz":
         binary = find_musescore()
@@ -132,9 +144,29 @@ def _prepare_musicxml(source: Path, work_dir: Path) -> Path:
                 + (detail or "Verifică versiunea MuseScore și încearcă exportul MusicXML din aplicația grafică.")
             )
         return target
-    if suffix not in {".musicxml", ".xml", ".mxl"}:
-        raise ValueError("Format nesuportat. Folosește .musicxml, .xml, .mxl sau .mscz.")
+    if suffix not in {".musicxml", ".xml", ".mxl", ".mid", ".midi"}:
+        raise ValueError("Format nesuportat. Folosește .mscz, .musicxml, .xml, .mxl, .mid sau .midi.")
+    # music21 imports MIDI directly and the normal parser below converts it to a
+    # normalized MusicXML file for score display and video engraving. MIDI does
+    # not guarantee lyrics, notation layout, or separate SATB tracks.
     return source
+
+
+def _time_signature_map(parsed: stream.Score) -> list[TimeSignatureEvent]:
+    """Read declared meter changes once, de-duplicating partwise MusicXML copies."""
+    marks: dict[float, TimeSignatureEvent] = {}
+    try:
+        flat = parsed.flatten()
+        for item in flat.getElementsByClass(meter.TimeSignature):
+            numerator = int(item.numerator)
+            denominator = int(item.denominator)
+            offset = max(0.0, float(item.offset))
+            if numerator > 0 and denominator > 0:
+                marks[round(offset, 6)] = TimeSignatureEvent(offset, numerator, denominator)
+    except Exception:
+        marks = {}
+    result = [marks[key] for key in sorted(marks)]
+    return result or [TimeSignatureEvent(0.0, 4, 4)]
 
 
 def _tempo_map(parsed: stream.Score) -> list[TempoEvent]:
@@ -171,7 +203,7 @@ def parse_score(source: Path, work_dir: Path) -> ScoreData:
     try:
         parsed = converter.parse(str(xml_path), forceSource=True)
     except Exception as exc:
-        raise ValueError(f"Partitura nu poate fi citită ca MusicXML: {exc}") from exc
+        raise ValueError(f"Partitura nu poate fi citită ca MusicXML sau MIDI: {exc}") from exc
     if not isinstance(parsed, stream.Score):
         parsed = stream.Score(parsed)
 
@@ -229,16 +261,31 @@ def parse_score(source: Path, work_dir: Path) -> ScoreData:
             pitches = obj.pitches if isinstance(obj, chord.Chord) else [obj.pitch]
             tie_obj = getattr(obj, "tie", None)
             tie_type = getattr(tie_obj, "type", None)
+            lyric_items = list(getattr(obj, "lyrics", []) or [])
+            lyric_item = next(
+                (item for item in lyric_items if str(getattr(item, "number", "1") or "1") == "1"),
+                lyric_items[0] if lyric_items else None,
+            )
+            lyric_text = str(getattr(lyric_item, "text", "") or "").strip() or None
+            lyric_syllabic = str(getattr(lyric_item, "syllabic", "") or "").strip() or None
+            lyric_number = getattr(lyric_item, "number", None)
+            try:
+                lyric_verse = int(lyric_number) if lyric_number is not None else None
+            except (TypeError, ValueError):
+                lyric_verse = None
             for pitch_obj in pitches:
                 try:
                     pitch_num = int(pitch_obj.midi)
                 except Exception:
                     continue
-                events.append(NoteEvent(voice, names[voice], pitch_num, start_q,
-                                        duration_q, False, tie_type, measure_number))
+                events.append(NoteEvent(
+                    voice, names[voice], pitch_num, start_q, duration_q, False,
+                    tie_type, measure_number, lyric_text, lyric_syllabic, lyric_verse,
+                ))
 
     events.sort(key=lambda n: (n.start_q, n.voice, n.pitch if n.pitch is not None else -1))
     tempos = _tempo_map(parsed)
+    time_signatures = _time_signature_map(parsed)
     title = ""
     try:
         title = str(parsed.metadata.title or "").strip()
@@ -256,7 +303,7 @@ def parse_score(source: Path, work_dir: Path) -> ScoreData:
             raise ValueError(f"Partitura a fost citită, dar nu s-a putut pregăti afișarea: {exc}") from exc
         normalized_xml = xml_path
     voice_order = [assigned[i] for i in range(len(raw_parts))]
-    return ScoreData(title, names, events, tempos, total_q, str(normalized_xml), voice_order)
+    return ScoreData(title, names, events, tempos, total_q, str(normalized_xml), voice_order, time_signatures)
 
 
 def scaled_tempos(tempos: list[TempoEvent], reference_bpm: float) -> list[TempoEvent]:
@@ -408,6 +455,7 @@ def _render_soundfont_wav(
     voices: set[str],
     offset_ms: int,
     focus_voice: str | None,
+    volume_by_voice: dict[str, int] | None = None,
 ) -> bytes:
     """Render selected tracks through a locally installed FluidSynth and local SF2/SF3 file."""
     import wave
@@ -434,8 +482,18 @@ def _render_soundfont_wav(
     if focus_voice and focus_voice in voices:
         # Separate per-track MIDI volume control is much more reliable than
         # velocity alone for keeping accompaniment behind the selected lead.
-        velocities = {v: (104 if v == focus_voice else 44) for v in voices}
-        volumes = {v: (110 if v == focus_voice else 14) for v in voices}
+        velocities = {v: (104 if v == focus_voice else 72) for v in voices}
+        # MIDI channel volume is the main lead/accompaniment balance control;
+        # 14 was so low that secondary parts could not be heard in practice.
+        volumes = {v: (110 if v == focus_voice else 48) for v in voices}
+    if volume_by_voice is not None:
+        # User mix levels scale the chosen preset, preserving the lead/accompaniment
+        # balance when a focused part video is rendered.
+        base_volumes = volumes or {v: 100 for v in voices}
+        volumes = {
+            v: int(round(base_volumes.get(v, 100) * max(0, min(100, int(volume_by_voice.get(v, 100)))) / 100))
+            for v in voices
+        }
     midi_data = make_midi_bytes(
         filtered, reference_bpm, "all",
         velocity_by_voice=velocities, volume_by_voice=volumes,
@@ -489,8 +547,9 @@ def _render_soundfont_wav(
 
 def render_preview_wav(score: ScoreData, reference_bpm: float = 100.0,
                        voices: list[str] | None = None, offset_ms: int = 0,
-                       focus_voice: str | None = None) -> bytes:
-    """Render with a configured local SoundFont, otherwise use the offline piano-like synth."""
+                       focus_voice: str | None = None,
+                       volume_by_voice: dict[str, int] | None = None) -> bytes:
+    """Render local audio with optional per-part volume levels from 0 to 100."""
     import math
     import wave
     import numpy as np
@@ -499,11 +558,24 @@ def render_preview_wav(score: ScoreData, reference_bpm: float = 100.0,
     selected = set(SATB if voices is None else voices)
     if not selected:
         raise ValueError("Selectează cel puțin o voce pentru preview.")
+    known_voices = set(score.part_names) | {event.voice for event in score.notes}
+    if volume_by_voice is not None:
+        unknown = sorted(set(volume_by_voice) - known_voices)
+        if unknown:
+            raise ValueError("Voce necunoscută în mixer: " + ", ".join(unknown))
+        for voice_name, level in volume_by_voice.items():
+            if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= 100:
+                raise ValueError(f"Volumul pentru {voice_name} trebuie să fie un număr întreg între 0 și 100.")
     duration = seconds_at_q(score.total_quarters, tempo_events) + 1.25 + max(0, offset_ms) / 1000
     if duration > 20 * 60:
         raise ValueError("Preview-ul local este limitat la 20 de minute.")
     if configured_soundfont_path():
-        return _render_soundfont_wav(score, reference_bpm, selected, offset_ms, focus_voice)
+        if volume_by_voice is None:
+            # Preserve the established call shape for callers that use the default mix.
+            return _render_soundfont_wav(score, reference_bpm, selected, offset_ms, focus_voice)
+        return _render_soundfont_wav(
+            score, reference_bpm, selected, offset_ms, focus_voice, volume_by_voice
+        )
     rate = 22050
     count = int(duration * rate)
     mix = np.zeros(count, dtype=np.float32)
@@ -532,11 +604,14 @@ def render_preview_wav(score: ScoreData, reference_bpm: float = 100.0,
         sample = (np.sin(2 * math.pi * frequency * t)
                   + 0.42 * np.sin(2 * math.pi * frequency * 2.01 * t)
                   + 0.18 * np.sin(2 * math.pi * frequency * 3.9 * t))
+        voice_level = max(0, min(100, int((volume_by_voice or {}).get(ev.voice, 100)))) / 100.0
         if focus_voice is None:
-            gain = 0.10
+            gain = 0.10 * voice_level
         else:
-            # Keep the sum of three accompaniment parts clearly below the lead.
-            gain = 0.14 if ev.voice == focus_voice else 0.008
+            # Keep the selected lead in front, but leave enough level for the
+            # other three parts to remain musically audible at ordinary fader values.
+            # Mixer values scale these gains linearly (e.g. 50% means half this gain).
+            gain = (0.14 if ev.voice == focus_voice else 0.055) * voice_level
         mix[start_idx:end_idx] += (gain * envelope * sample).astype(np.float32)
     peak = float(np.max(np.abs(mix))) if count else 0.0
     if peak > 0.95:

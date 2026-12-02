@@ -11,14 +11,16 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Callable, Any
 import json
-from math import ceil
+from math import ceil, isfinite
 import shutil
 import subprocess
+import tempfile
 import wave
 from io import BytesIO
 import xml.etree.ElementTree as ET
 
 from app.core import ScoreData, render_preview_wav, scaled_tempos, seconds_at_q
+from app.vocals import VocalSynthesisError, mix_vocal_audio
 
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -159,12 +161,15 @@ def _svg_geometry(svg_text: str, voice_order: list[str]) -> dict[str, Any]:
                     ? {x: vb.x, y: vb.y, width: vb.width, height: vb.height}
                     : {x: 0, y: 0, width: parseFloat(svg.getAttribute('width')) || 2100,
                        height: parseFloat(svg.getAttribute('height')) || 60000};
+                  // The root SVG transform is stable for this layout query.
+                  // Cache its inverse: every note and staff box otherwise recalculates it.
+                  const rootScreenCTM = svg.getScreenCTM();
+                  const rootScreenCTMInverse = rootScreenCTM ? rootScreenCTM.inverse() : null;
                   function box(el) {
                     const b = el.getBBox();
                     const c = el.getScreenCTM();
-                    const r = svg.getScreenCTM();
-                    if (!c || !r) return null;
-                    const m = r.inverse().multiply(c);
+                    if (!c || !rootScreenCTMInverse) return null;
+                    const m = rootScreenCTMInverse.multiply(c);
                     const pts = [
                       new DOMPoint(b.x,b.y).matrixTransform(m),
                       new DOMPoint(b.x+b.width,b.y).matrixTransform(m),
@@ -184,16 +189,22 @@ def _svg_geometry(svg_text: str, voice_order: list[str]) -> dict[str, Any]:
                   systems = systems.filter(el =>
                     !Array.from(el.querySelectorAll('.system')).some(child => systemCandidates.has(child))
                   );
+                  const staffCenterCache = new Map();
+                  const staffRowsCache = new Map();
                   function staffCenterY(staff) {
+                    if (staffCenterCache.has(staff)) return staffCenterCache.get(staff);
                     // Verovio creates one staff group per measure, not one group per
                     // continuous staff. Use its staff-line path for a stable row
                     // coordinate; the full staff group's bounding box also includes
                     // notes/ledger lines and changes from measure to measure.
                     const line = staff.querySelector('path.staff, line.staff');
                     const b = box(line || staff);
-                    return b ? b.y + b.height / 2 : NaN;
+                    const y = b ? b.y + b.height / 2 : NaN;
+                    staffCenterCache.set(staff, y);
+                    return y;
                   }
                   function staffRows(system) {
+                    if (staffRowsCache.has(system)) return staffRowsCache.get(system);
                     const centers = [];
                     for (const staff of Array.from(system.querySelectorAll('g.staff'))) {
                       const y = staffCenterY(staff);
@@ -229,7 +240,9 @@ def _svg_geometry(svg_text: str, voice_order: list[str]) -> dict[str, Any]:
                         row.count += 1;
                       }
                     }
-                    return rows.map(row => row.center).sort((a,b)=>a-b);
+                    const result = rows.map(row => row.center).sort((a,b)=>a-b);
+                    staffRowsCache.set(system, result);
+                    return result;
                   }
                   const systemRecords = systems.map((el,index)=>({
                     index, id:el.id||'',
@@ -244,12 +257,19 @@ def _svg_geometry(svg_text: str, voice_order: list[str]) -> dict[str, Any]:
                   const elements = [];
                   for (const el of noteEls) {
                     const bb = box(el);
-                    if (!bb || !Number.isFinite(bb.x) || bb.width <= 0 || bb.height <= 0) continue;
-                    const sys = el.closest('g.system') || el.closest('.system');
-                    const sysIndex = systems.indexOf(sys);
+                    if (!bb || ![bb.x, bb.y, bb.width, bb.height].every(Number.isFinite)
+                        || bb.width <= 0 || bb.height <= 0) continue;
+                    let sys = el.closest('g.system') || el.closest('.system');
+                    let sysIndex = systems.indexOf(sys);
+                    if (sysIndex < 0) {
+                      // Recover the actual containing leaf system if closest('.system')
+                      // returns a page-wide wrapper that was filtered out above.
+                      sysIndex = systems.findIndex(candidate => candidate.contains(el));
+                      if (sysIndex >= 0) sys = systems[sysIndex];
+                    }
                     const staff = el.closest('g.staff') || el.closest('.staff');
                     let staffRank = -1;
-                    if (sys && staff) {
+                    if (sys && sysIndex >= 0 && staff) {
                       const rows = staffRows(sys);
                       const center = staffCenterY(staff);
                       if (Number.isFinite(center) && rows.length) {
@@ -290,8 +310,32 @@ def _svg_tag(name: str) -> str:
 def _safe_float(value: Any, fallback: float = 0.0) -> float:
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return fallback
+
+
+def _validate_staff_mapping(
+    systems: list[dict[str, Any]],
+    expected_staff_count: int,
+    selected_voice: str,
+) -> None:
+    """Fail clearly instead of silently assigning notes to the wrong SATB voice."""
+    if expected_staff_count < 1:
+        raise VideoExportError("Nu există portative așteptate pentru această randare.")
+    for index, system in enumerate(systems):
+        actual = int(_safe_float(system.get("staff_count"), 0))
+        if actual != expected_staff_count:
+            if selected_voice != "all":
+                raise VideoExportError(
+                    f"Exportul pentru {selected_voice} cere un singur portativ, dar "
+                    f"am detectat {actual} în sistemul {index + 1}. Exportă acea voce "
+                    "ca MusicXML separat, cu un singur portativ."
+                )
+            raise VideoExportError(
+                f"Maparea SATB nu este sigură: sistemul {index + 1} are {actual} "
+                f"portative, dar sunt așteptate {expected_staff_count}. Verifică dacă "
+                "partitura folosește câte un portativ pentru fiecare voce."
+            )
 
 
 def _system_pair(index: int, systems: list[dict[str, Any]]) -> tuple[int, int]:
@@ -303,6 +347,184 @@ def _system_pair(index: int, systems: list[dict[str, Any]]) -> tuple[int, int]:
     if index == len(systems) - 1:
         return index - 1, index
     return index, index + 1
+
+
+def _validate_svg_geometry_bounds(
+    viewbox: dict[str, Any],
+    systems: list[dict[str, Any]],
+) -> tuple[float, float, float, float]:
+    """Reject malformed SVG coordinates before they can poison camera math."""
+    view_x = _safe_float(viewbox.get("x", 0), float("nan"))
+    view_y = _safe_float(viewbox.get("y", 0), float("nan"))
+    view_w = _safe_float(viewbox.get("width", 2100), float("nan"))
+    view_h = _safe_float(viewbox.get("height", 60000), float("nan"))
+    if not all(isfinite(value) for value in (view_x, view_y, view_w, view_h)):
+        raise VideoExportError("Verovio a returnat un viewBox cu coordonate nenumerice sau infinite.")
+    if view_w <= 0 or view_h <= 0:
+        raise VideoExportError("Verovio a returnat un viewBox cu lățime sau înălțime invalidă.")
+    if not systems:
+        raise VideoExportError("Nu am identificat sistemele muzicale în imaginea SVG.")
+
+    for index, system in enumerate(systems):
+        bounds = [
+            _safe_float(system.get(key), float("nan"))
+            for key in ("x", "y", "width", "height")
+        ]
+        if not all(isfinite(value) for value in bounds):
+            raise VideoExportError(
+                f"Sistemul muzical {index + 1} are coordonate SVG nenumerice sau infinite."
+            )
+        if bounds[2] <= 0 or bounds[3] <= 0:
+            raise VideoExportError(
+                f"Sistemul muzical {index + 1} are lățime sau înălțime invalidă."
+            )
+    return view_x, view_y, view_w, view_h
+
+
+def _continuous_strip_crop_height(natural_height: float) -> float:
+    """Give a continuous horizontal score enough context to show multiple measures.
+
+    Cropping exactly to the staff/system height makes the 16:9 window too narrow
+    and can leave only a small fragment of one measure visible.
+    """
+    height = _safe_float(natural_height, 10.0)
+    if not isfinite(height) or height <= 0:
+        height = 10.0
+    return max(10.0, height) * 2.2
+
+
+def _background_signature(state: dict[str, Any]) -> tuple[Any, ...]:
+    """Identify the visual notation state so duplicate note-off events reuse a background."""
+    active = tuple(sorted(str(note_id) for note_id in state.get("active_ids", set())))
+    return (
+        active,
+        round(_safe_float(state.get("crop_x")), 3),
+        round(_safe_float(state.get("crop_y")), 3),
+        round(_safe_float(state.get("crop_width")), 3),
+        round(_safe_float(state.get("crop_height")), 3),
+    )
+
+
+def _validate_video_export_options(
+    reference_bpm: Any,
+    resolution: str,
+    output_suffix: str,
+    offset_ms: Any,
+) -> tuple[float, int]:
+    """Validate scalar export options before checking tools or creating temporary files."""
+    try:
+        bpm = float(reference_bpm)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise VideoExportError("Tempo-ul de referință trebuie să fie între 30 și 240 BPM.") from exc
+    if not isfinite(bpm) or not 30 <= bpm <= 240:
+        raise VideoExportError("Tempo-ul de referință trebuie să fie între 30 și 240 BPM.")
+    if resolution not in {"1080p", "4k"}:
+        raise VideoExportError("Rezoluție video invalidă. Alege 1080p sau 4k.")
+    if str(output_suffix).lower() not in {".mp4", ".mov"}:
+        raise VideoExportError("Format video invalid. Exportă ca MP4 sau MOV.")
+    try:
+        offset_value = float(offset_ms)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise VideoExportError("Decalajul de sincronizare trebuie să fie între -5000 și 5000 ms.") from exc
+    if not isfinite(offset_value) or not -5000 <= offset_value <= 5000 or not offset_value.is_integer():
+        raise VideoExportError("Decalajul de sincronizare trebuie să fie un număr întreg între -5000 și 5000 ms.")
+    return bpm, int(offset_value)
+
+
+def _prepare_video_timing(
+    score: ScoreData,
+    reference_bpm: float,
+    offset_ms: int,
+) -> tuple[float, list, float]:
+    """Validate tempo metadata and duration before engraving a potentially huge score."""
+    try:
+        total_quarters = float(score.total_quarters)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise VideoExportError("Partitura fără durată muzicală validă.") from exc
+    if not isfinite(total_quarters) or total_quarters <= 0:
+        raise VideoExportError("Partitura trebuie să aibă o durată muzicală finită și pozitivă.")
+
+    for tempo in score.tempos or []:
+        start_q = _safe_float(getattr(tempo, "start_q", None), float("nan"))
+        bpm = _safe_float(getattr(tempo, "bpm", None), float("nan"))
+        if not isfinite(start_q):
+            raise VideoExportError("Harta de tempo conține o poziție nenumerică sau infinită.")
+        if not isfinite(bpm) or bpm <= 0:
+            raise VideoExportError("Harta de tempo conține un BPM invalid; fiecare tempo trebuie să fie finit și pozitiv.")
+
+    source_bpm = _source_bpm(score)
+    if not isfinite(source_bpm) or source_bpm <= 0:
+        raise VideoExportError("Tempo-ul inițial al partiturii nu este valid.")
+    try:
+        scaled = scaled_tempos(score.tempos, reference_bpm)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
+        raise VideoExportError("Nu pot calcula harta de tempo pentru exportul video.") from exc
+
+    for tempo in scaled:
+        if (
+            not isfinite(_safe_float(getattr(tempo, "start_q", None), float("nan")))
+            or not isfinite(_safe_float(getattr(tempo, "bpm", None), float("nan")))
+            or _safe_float(getattr(tempo, "bpm", 0.0)) <= 0
+        ):
+            raise VideoExportError("Harta de tempo rezultată este în afara limitelor numerice.")
+
+    try:
+        video_duration = (
+            seconds_at_q(total_quarters, scaled)
+            + 1.25
+            + max(0, offset_ms) / 1000.0
+        )
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
+        raise VideoExportError("Nu pot calcula durata video din harta de tempo.") from exc
+    if not isfinite(video_duration) or video_duration <= 0 or video_duration > 20 * 60:
+        raise VideoExportError("Durata exportabilă trebuie să fie finită, pozitivă și de maximum 20 de minute.")
+    return source_bpm, scaled, video_duration
+
+
+def _create_video_workdir(output_path: Path) -> tuple[Any, Path]:
+    """Create isolated temporary storage for one export, safe for parallel jobs."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    safe_stem = "".join(
+        character for character in output_path.stem
+        if character.isalnum() or character in "-_"
+    )[:40] or "video"
+    temporary_directory = tempfile.TemporaryDirectory(
+        prefix=f".{safe_stem}-render-",
+        dir=str(output_path.parent),
+    )
+    return temporary_directory, Path(temporary_directory.name)
+
+
+def _build_ffmpeg_stream_command(
+    ffmpeg: str,
+    wav_path: Path,
+    output_path: Path,
+    width: int,
+    height: int,
+    fps: int,
+    video_duration: float,
+    wav_duration: float,
+) -> list[str]:
+    """Encode raw RGB frames from stdin, avoiding a PNG file per output frame."""
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo",
+        "-pixel_format", "rgb24",
+        "-video_size", f"{width}x{height}",
+        "-framerate", str(fps),
+        "-i", "pipe:0",
+        "-i", str(wav_path),
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-vf", "format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-af", f"apad=pad_dur={max(0.0, video_duration - wav_duration):.3f}",
+        "-c:a", "aac", "-b:a", "192k",
+        "-t", f"{video_duration:.3f}",
+    ]
+    if output_path.suffix.lower() == ".mp4":
+        command += ["-movflags", "+faststart"]
+    command.append(str(output_path))
+    return command
 
 
 def _camera_crop_x(
@@ -376,11 +598,19 @@ def _build_cursor_keyframes(
     return keyframes
 
 
-def _cursor_position_at(keyframes: list[dict[str, Any]], time_s: float) -> dict[str, Any]:
-    """Interpolate cursor position between note onsets with a monotone cubic curve."""
+def _cursor_position_at(
+    keyframes: list[dict[str, Any]],
+    time_s: float,
+    keyframe_times: list[float] | None = None,
+) -> dict[str, Any]:
+    """Interpolate cursor position; reusable sorted times keep long exports efficient."""
     if not keyframes:
         raise VideoExportError("Nu există poziții temporizate pentru cursorul video.")
-    times = [float(point["time"]) for point in keyframes]
+    times = keyframe_times if keyframe_times is not None else [
+        float(point["time"]) for point in keyframes
+    ]
+    if len(times) != len(keyframes):
+        raise VideoExportError("Lista de timpi a cursorului nu corespunde notelor temporizate.")
     index = bisect_right(times, float(time_s)) - 1
     if index < 0:
         first = keyframes[0]
@@ -393,14 +623,12 @@ def _cursor_position_at(keyframes: list[dict[str, Any]], time_s: float) -> dict[
     t0, t1 = float(left["time"]), float(right["time"])
     h = t1 - t0
     system_index = int(left["system_index"])
-    # At a system break, wait at the end of the old system, then jump at the new onset.
     if h <= 0 or int(right["system_index"]) != system_index:
         return {"x": x0, "system_index": system_index}
     u = max(0.0, min(1.0, (float(time_s) - t0) / h))
     secant = (x1 - x0) / h
     m0 = secant
     m1 = secant
-    # Shape-preserving endpoint tangents avoid abrupt velocity changes without overshoot.
     if index > 0:
         previous = keyframes[index - 1]
         hp = t0 - float(previous["time"])
@@ -430,7 +658,6 @@ def _cursor_position_at(keyframes: list[dict[str, Any]], time_s: float) -> dict[
     )
     x = max(min(x0, x1), min(max(x0, x1), x))
     return {"x": x, "system_index": system_index}
-
 
 def _timemap_event_seconds(event: dict[str, Any], scaled_tempos_map: list, offset_seconds: float,
                              source_bpm: float, reference_bpm: float) -> float:
@@ -580,8 +807,13 @@ def render_score_video(
     audio_mode: str = "isolated",
     offset_ms: int = 0,
     progress: Callable[[float, str], None] | None = None,
+    volume_by_voice: dict[str, int] | None = None,
+    vocal_stems_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Render a local H.264/AAC video with a two-system moving view and note highlighting."""
+    """Render a local H.264/AAC video from one continuous horizontal score strip."""
+    reference_bpm, offset_ms = _validate_video_export_options(
+        reference_bpm, resolution, output_path.suffix, offset_ms,
+    )
     deps = video_dependencies()
     missing = [name for name, available in deps.items() if not available]
     if missing:
@@ -593,10 +825,6 @@ def render_score_video(
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise VideoExportError("FFmpeg nu este instalat local.")
-    if not 30 <= float(reference_bpm) <= 240:
-        raise VideoExportError("Tempo-ul de referință trebuie să fie între 30 și 240 BPM.")
-    if resolution not in {"1080p", "4k"}:
-        raise VideoExportError("Rezoluție video invalidă. Alege 1080p sau 4k.")
     available_voices = list(score.voice_order or score.part_names.keys())
     if voice != "all" and voice not in score.part_names:
         raise VideoExportError("Voce necunoscută: " + voice)
@@ -604,6 +832,12 @@ def render_score_video(
         raise VideoExportError("Mod audio invalid. Alege isolated sau accompaniment.")
     if voice == "all":
         audio_mode = "accompaniment"
+
+    # Fail fast on malformed tempo maps or oversized scores before Verovio lays
+    # out a potentially enormous one-line SVG.
+    source_bpm, scaled, video_duration = _prepare_video_timing(
+        score, reference_bpm, offset_ms,
+    )
 
     import verovio
 
@@ -625,7 +859,9 @@ def render_score_video(
             "pageWidth": 2100,
             "pageHeight": 60000,
             "adjustPageHeight": True,
-            "breaks": "auto",
+            # Keep all measures on one horizontal strip; the camera pans along it.
+            "breaks": "none",
+            "adjustPageWidth": True,
             "scale": 50,
             "footer": "none",
             "header": "none",
@@ -660,6 +896,7 @@ def render_score_video(
     systems = geometry.get("systems") or []
     if not systems:
         raise VideoExportError("Nu am identificat sistemele muzicale în imaginea SVG.")
+    _validate_staff_mapping(systems, len(render_voice_order), voice)
     elements_list = geometry.get("elements") or []
     element_info: dict[str, dict[str, Any]] = {}
     for element in elements_list:
@@ -682,7 +919,18 @@ def render_score_video(
             "Structura SVG Verovio nu conține pânza internă necesară decupării video."
         )
     node_by_id = {node.get("id"): node for node in node_root.iter() if node.get("id")}
-    _validate_timeline_ids(timemap, element_info, node_by_id)
+    timed_ids = _validate_timeline_ids(timemap, element_info, node_by_id)
+    unmapped_timed_ids = [
+        note_id for note_id in timed_ids
+        if int(element_info[note_id].get("system_index", -1)) < 0
+        or int(element_info[note_id].get("staff_rank", -1)) < 0
+    ]
+    if unmapped_timed_ids:
+        examples = ", ".join(sorted(unmapped_timed_ids)[:5])
+        raise VideoExportError(
+            f"Nu pot mapa poziția sau portativul pentru {len(unmapped_timed_ids)} note temporizate. "
+            "Exportul a fost oprit pentru a evita un cursor incorect. ID-uri exemplu: " + examples
+        )
     if voice != "all":
         mapped = [i for i in element_info.values() if i.get("voice") == voice]
         if not mapped:
@@ -693,10 +941,7 @@ def render_score_video(
 
     video_width, video_height = (1920, 1080) if resolution == "1080p" else (3840, 2160)
     viewbox = geometry.get("viewBox") or {}
-    view_x = _safe_float(viewbox.get("x"))
-    view_y = _safe_float(viewbox.get("y"))
-    view_w = max(1.0, _safe_float(viewbox.get("width"), 2100))
-    view_h = max(1.0, _safe_float(viewbox.get("height"), 60000))
+    view_x, view_y, view_w, view_h = _validate_svg_geometry_bounds(viewbox, systems)
     aspect = video_width / video_height
     margin_factor = 0.035
     boxes = []
@@ -704,19 +949,11 @@ def render_score_video(
         x, y = _safe_float(system.get("x")), _safe_float(system.get("y"))
         w, h = _safe_float(system.get("width")), _safe_float(system.get("height"))
         boxes.append({"x": x, "y": y, "width": w, "height": h})
-    if any(b["height"] <= 0 for b in boxes):
-        raise VideoExportError("Verovio a returnat dimensiuni invalide pentru sistemele muzicale.")
 
     # One continuous SVG lets the view window follow a pair of adjacent systems.
     # Use Verovio's qstamp (quarter-note position) to rebuild times from our exact
     # reference-tempo map. Raw tstamp is only a fallback for older timemap variants.
-    source_bpm = _source_bpm(score)
-    scale_time = source_bpm / float(reference_bpm)
     offset_seconds = int(offset_ms) / 1000.0
-    scaled = scaled_tempos(score.tempos, reference_bpm)
-    video_duration = seconds_at_q(score.total_quarters, scaled) + 1.25 + max(0, offset_ms) / 1000.0
-    if video_duration <= 0 or video_duration > 20 * 60:
-        raise VideoExportError("Durata exportabilă trebuie să fie între 0 și 20 de minute.")
     if progress:
         progress(0.10, "Generez pista audio locală")
 
@@ -727,10 +964,23 @@ def render_score_video(
         audio_voices = [voice]
         focus_voice = None
     # The sync offset moves the notation/highlights against fixed audio, not the audio itself.
-    wav_bytes = render_preview_wav(
-        score, reference_bpm, audio_voices, offset_ms=0, focus_voice=focus_voice
-    )
-    wav_path = output_path.parent / "video-audio.wav"
+    try:
+        wav_bytes = mix_vocal_audio(
+            score, vocal_stems_dir, audio_voices, reference_bpm,
+            focus_voice=focus_voice, volume_by_voice=volume_by_voice,
+            normalize_duration=True,
+        )
+    except VocalSynthesisError as exc:
+        raise VideoExportError(str(exc)) from exc
+    if wav_bytes is None:
+        wav_bytes = render_preview_wav(
+            score, reference_bpm, audio_voices, offset_ms=0, focus_voice=focus_voice,
+            volume_by_voice=volume_by_voice,
+        )
+    workdir_handle, workdir_path = _create_video_workdir(output_path)
+    # Keep a good previous export intact until the new output is fully encoded.
+    staged_output_path = workdir_path / output_path.name
+    wav_path = workdir_path / "video-audio.wav"
     wav_path.write_bytes(wav_bytes)
     with wave.open(BytesIO(wav_bytes), "rb") as wav:
         wav_duration = wav.getnframes() / max(1, wav.getframerate())
@@ -792,11 +1042,12 @@ def render_score_video(
     # hold there until the shifted playback reaches it.
     if cursor_keyframes[0]["time"] > 0:
         cursor_keyframes.insert(0, {**cursor_keyframes[0], "time": 0.0})
+    # Compute once after inserting the optional opening keyframe, so the timestamp
+    # array always matches the keyframes (especially with positive sync offsets).
+    cursor_keyframe_times = [float(point["time"]) for point in cursor_keyframes]
 
-    frames_dir = output_path.parent / "frames"
+    frames_dir = workdir_path / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
-    for item in list(frames_dir.glob("frame_*.png")) + list(frames_dir.glob("background_*.png")):
-        item.unlink(missing_ok=True)
 
     # Render notation/highlight backgrounds only at musical state changes. Reuse
     # them for the 30 FPS cursor animation rather than rasterizing the entire SVG
@@ -821,7 +1072,8 @@ def render_score_video(
     })
     line.set("display", "none")
 
-    previous_active: set[str] = set()
+    # Prepare camera geometry only. Rasterize backgrounds lazily during playback
+    # so long scores do not leave thousands of full-resolution PNGs on disk.
     state_frames: list[dict[str, Any]] = []
     last_crop_system: int | None = None
     last_crop_x: float | None = None
@@ -829,15 +1081,15 @@ def render_score_video(
         if progress and i % max(1, len(states) // 30) == 0:
             progress(
                 0.12 + 0.26 * i / max(1, len(states)),
-                f"Gravez fundalul partiturii {i + 1}/{len(states)}",
+                f"Pregătesc încadrarea muzicală {i + 1}/{len(states)}",
             )
-        position = _cursor_position_at(cursor_keyframes, float(state["time"]))
+        position = _cursor_position_at(cursor_keyframes, float(state["time"]), cursor_keyframe_times)
         cursor_index = min(max(0, int(position["system_index"])), len(boxes) - 1)
         first_sys, second_sys = _system_pair(cursor_index, boxes)
         content_top = boxes[first_sys]["y"] - boxes[first_sys]["height"] * margin_factor
         content_bottom = boxes[second_sys]["y"] + boxes[second_sys]["height"] * (1.0 + margin_factor)
         natural_height = max(10.0, content_bottom - content_top)
-        crop_height = natural_height
+        crop_height = _continuous_strip_crop_height(natural_height)
         crop_width = min(view_w, crop_height * aspect)
         if crop_width < 10.0:
             crop_width = min(view_w, 10.0)
@@ -850,7 +1102,10 @@ def render_score_video(
         last_crop_x = crop_x
         last_crop_system = cursor_index
         crop_y = (content_top + content_bottom - crop_height) / 2.0
-        crop_y = max(view_y, min(crop_y, max(view_y, view_y + view_h - crop_height)))
+        # If the crop exceeds the one-line SVG height, keep the notation centered;
+        # the extra area becomes paper background. Clamp only crops that fit.
+        if crop_height <= view_h:
+            crop_y = max(view_y, min(crop_y, view_y + view_h - crop_height))
 
         current_active = {
             n for n in state["active"]
@@ -861,17 +1116,10 @@ def render_score_video(
         cursor_y1, cursor_y2 = _cursor_span_for_system(
             boxes[cursor_index], crop_y, crop_height
         )
-        target, previous_active = _render_frame(
-            node_root, canvas_svg, node_by_id, element_info, current_active,
-            float(position["x"]), cursor_y1, cursor_y2, crop_x, crop_y,
-            crop_width, crop_height, video_width, video_height,
-            frames_dir, i, previous_active, line, background, style,
-        )
-        background_target = frames_dir / f"background_{i:06d}.png"
-        target.replace(background_target)
         state_frames.append({
             "time": float(state["time"]),
-            "background_path": background_target,
+            "active_ids": current_active,
+            "system_index": cursor_index,
             "crop_x": crop_x,
             "crop_y": crop_y,
             "crop_width": crop_width,
@@ -880,128 +1128,166 @@ def render_score_video(
             "cursor_y2": cursor_y2,
         })
 
-    # Animate the cursor at a stable frame rate. Notation/highlights update on
-    # musical events, while the red cursor is interpolated on every output frame.
+    # Stream RGB frames directly to FFmpeg. The maximum 20-minute export is
+    # 36,000 frames; encoding raw frames avoids writing that many PNGs to disk.
     from PIL import Image, ImageDraw
 
     fps = 30
     frame_count = max(1, int(ceil(video_duration * fps)))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    command = _build_ffmpeg_stream_command(
+        ffmpeg, wav_path, staged_output_path, video_width, video_height, fps,
+        video_duration, wav_duration,
+    )
     state_index = 0
-    cached_background_index = -1
+    cached_background_signature: tuple[Any, ...] | None = None
     cached_background = None
-    frames_meta: list[tuple[str, float]] = []
-    for frame_index in range(frame_count):
-        frame_time = frame_index / fps
-        while (
-            state_index + 1 < len(state_frames)
-            and state_frames[state_index + 1]["time"] <= frame_time + 1e-8
-        ):
-            state_index += 1
-        state = state_frames[state_index]
-        position = _cursor_position_at(cursor_keyframes, frame_time)
+    rendered_active_ids: set[str] = set()
+    ffmpeg_process = None
+    ffmpeg_detail = ""
+    return_code = -1
+    try:
+        with tempfile.TemporaryFile() as ffmpeg_log:
+            ffmpeg_process = subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=ffmpeg_log,
+            )
+            if ffmpeg_process.stdin is None:
+                raise VideoExportError("Nu am putut deschide fluxul de cadre către FFmpeg.")
 
-        if cached_background_index != state_index:
+            for frame_index in range(frame_count):
+                frame_time = frame_index / fps
+                while (
+                    state_index + 1 < len(state_frames)
+                    and state_frames[state_index + 1]["time"] <= frame_time + 1e-8
+                ):
+                    state_index += 1
+                state = state_frames[state_index]
+                position = _cursor_position_at(cursor_keyframes, frame_time, cursor_keyframe_times)
+
+                background_signature = _background_signature(state)
+                if cached_background_signature != background_signature:
+                    if cached_background is not None:
+                        cached_background.close()
+                    target, rendered_active_ids = _render_frame(
+                        node_root, canvas_svg, node_by_id, element_info, state["active_ids"],
+                        float(_cursor_position_at(cursor_keyframes, float(state["time"]))["x"]),
+                        state["cursor_y1"], state["cursor_y2"],
+                        state["crop_x"], state["crop_y"], state["crop_width"], state["crop_height"],
+                        video_width, video_height, frames_dir, -1, rendered_active_ids,
+                        line, background, style,
+                    )
+                    try:
+                        with Image.open(target) as source_image:
+                            cached_background = source_image.convert("RGB")
+                    finally:
+                        target.unlink(missing_ok=True)
+                    cached_background_signature = background_signature
+
+                frame = cached_background.copy()
+                try:
+                    draw = ImageDraw.Draw(frame)
+                    # Match SVG preserveAspectRatio="xMidYMid meet", including letterboxing.
+                    viewport_scale = min(
+                        video_width / max(1.0, state["crop_width"]),
+                        video_height / max(1.0, state["crop_height"]),
+                    )
+                    viewport_offset_x = (video_width - state["crop_width"] * viewport_scale) / 2.0
+                    viewport_offset_y = (video_height - state["crop_height"] * viewport_scale) / 2.0
+                    cursor_x_px = round(
+                        viewport_offset_x + (float(position["x"]) - state["crop_x"]) * viewport_scale
+                    )
+                    cursor_y1_px = round(
+                        viewport_offset_y + (state["cursor_y1"] - state["crop_y"]) * viewport_scale
+                    )
+                    cursor_y2_px = round(
+                        viewport_offset_y + (state["cursor_y2"] - state["crop_y"]) * viewport_scale
+                    )
+                    cursor_y1_px = max(0, min(video_height - 1, cursor_y1_px))
+                    cursor_y2_px = max(0, min(video_height - 1, cursor_y2_px))
+                    cursor_width = 7 if resolution == "1080p" else 14
+                    draw.line(
+                        (cursor_x_px, cursor_y1_px, cursor_x_px, cursor_y2_px),
+                        fill=(225, 29, 72),
+                        width=cursor_width,
+                    )
+                    if ffmpeg_process.stdin is None:
+                        raise VideoExportError("Fluxul video către FFmpeg s-a închis prematur.")
+                    try:
+                        ffmpeg_process.stdin.write(frame.tobytes())
+                    except (BrokenPipeError, OSError) as exc:
+                        raise VideoExportError("FFmpeg a închis fluxul de cadre înainte de final.") from exc
+                finally:
+                    frame.close()
+
+                if progress and frame_index % fps == 0:
+                    progress(
+                        0.40 + 0.48 * frame_index / max(1, frame_count),
+                        f"Animez cursorul la {fps} FPS: cadrul {frame_index + 1}/{frame_count}",
+                    )
+
             if cached_background is not None:
                 cached_background.close()
-            with Image.open(state["background_path"]) as source_image:
-                cached_background = source_image.convert("RGB")
-            cached_background_index = state_index
-
-        frame = cached_background.copy()
-        draw = ImageDraw.Draw(frame)
-        # Match SVG preserveAspectRatio="xMidYMid meet", including letterboxing
-        # if a tall SATB system makes the source crop narrower than the 16:9 frame.
-        viewport_scale = min(
-            video_width / max(1.0, state["crop_width"]),
-            video_height / max(1.0, state["crop_height"]),
-        )
-        viewport_offset_x = (video_width - state["crop_width"] * viewport_scale) / 2.0
-        viewport_offset_y = (video_height - state["crop_height"] * viewport_scale) / 2.0
-        cursor_x_px = round(
-            viewport_offset_x + (float(position["x"]) - state["crop_x"]) * viewport_scale
-        )
-        cursor_y1_px = round(
-            viewport_offset_y + (state["cursor_y1"] - state["crop_y"]) * viewport_scale
-        )
-        cursor_y2_px = round(
-            viewport_offset_y + (state["cursor_y2"] - state["crop_y"]) * viewport_scale
-        )
-        cursor_y1_px = max(0, min(video_height - 1, cursor_y1_px))
-        cursor_y2_px = max(0, min(video_height - 1, cursor_y2_px))
-        cursor_width = 7 if resolution == "1080p" else 14
-        draw.line(
-            (cursor_x_px, cursor_y1_px, cursor_x_px, cursor_y2_px),
-            fill=(225, 29, 72),
-            width=cursor_width,
-        )
-
-        target = frames_dir / f"frame_{frame_index:06d}.png"
-        try:
-            frame.save(target, format="PNG", compress_level=1)
-        except OSError as exc:
-            raise VideoExportError("Nu am putut salva cadrul animat: " + str(exc)[:300]) from exc
-        frame.close()
-        duration = min(1.0 / fps, max(0.001, video_duration - frame_time))
-        frames_meta.append((target.name, duration))
-        if progress and frame_index % fps == 0:
-            progress(
-                0.40 + 0.48 * frame_index / max(1, frame_count),
-                f"Animez cursorul la {fps} FPS: cadrul {frame_index + 1}/{frame_count}",
-            )
-
-    if cached_background is not None:
-        cached_background.close()
-
-    # FFmpeg concat needs the final still repeated to honour the duration of the last event.
-    concat_path = frames_dir / "concat.txt"
-    lines = []
-    for name, duration in frames_meta:
-        lines.append("file '" + name + "'")
-        lines.append(f"duration {duration:.6f}")
-    if frames_meta:
-        lines.append("file '" + frames_meta[-1][0] + "'")
-    concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    if progress:
-        progress(0.90, "Codare H.264 și AAC cu FFmpeg")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    command = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "concat", "-safe", "0", "-i", str(concat_path),
-        "-i", str(wav_path),
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-vf", f"scale={video_width}:{video_height}:flags=lanczos,format=yuv420p",
-        "-r", "30", "-fps_mode", "cfr",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-        "-af", f"apad=pad_dur={max(0.0, video_duration - wav_duration):.3f}",
-        "-c:a", "aac", "-b:a", "192k",
-        "-t", f"{video_duration:.3f}",
-    ]
-    if output_path.suffix.lower() == ".mp4":
-        command += ["-movflags", "+faststart"]
-    command.append(str(output_path))
-    try:
-        result = subprocess.run(command, cwd=frames_dir, check=False,
-                                capture_output=True, text=True, timeout=60 * 60)
+                cached_background = None
+            if ffmpeg_process.stdin is not None:
+                ffmpeg_process.stdin.close()
+            return_code = ffmpeg_process.wait(timeout=60 * 60)
+            ffmpeg_log.seek(0)
+            ffmpeg_detail = ffmpeg_log.read().decode("utf-8", errors="replace").strip()[-1200:]
     except subprocess.TimeoutExpired as exc:
+        if ffmpeg_process is not None and ffmpeg_process.poll() is None:
+            ffmpeg_process.kill()
+            ffmpeg_process.wait()
+        if ffmpeg_process is not None:
+            staged_output_path.unlink(missing_ok=True)
         raise VideoExportError("Codarea video a depășit o oră și a fost oprită.") from exc
-    if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
-        detail = (result.stderr or result.stdout or "FFmpeg nu a returnat un fișier video.").strip()[-1200:]
-        raise VideoExportError("Exportul FFmpeg a eșuat: " + detail)
+    except VideoExportError:
+        if ffmpeg_process is not None:
+            staged_output_path.unlink(missing_ok=True)
+        if cached_background is not None:
+            cached_background.close()
+        if ffmpeg_process is not None and ffmpeg_process.poll() is None:
+            ffmpeg_process.kill()
+            ffmpeg_process.wait()
+        raise
+    except (OSError, subprocess.SubprocessError) as exc:
+        if ffmpeg_process is not None:
+            staged_output_path.unlink(missing_ok=True)
+        if cached_background is not None:
+            cached_background.close()
+        if ffmpeg_process is not None and ffmpeg_process.poll() is None:
+            ffmpeg_process.kill()
+            ffmpeg_process.wait()
+        raise VideoExportError("Fluxul video a eșuat: " + str(exc)[:500]) from exc
+    except Exception as exc:
+        if ffmpeg_process is not None:
+            staged_output_path.unlink(missing_ok=True)
+        if cached_background is not None:
+            cached_background.close()
+        if ffmpeg_process is not None and ffmpeg_process.poll() is None:
+            ffmpeg_process.kill()
+            ffmpeg_process.wait()
+        raise VideoExportError("Nu am putut genera cadrele video: " + str(exc)[:500]) from exc
 
-    # Do not leave thousands of temporary PNG frames after a successful export.
-    shutil.rmtree(frames_dir, ignore_errors=True)
+    if return_code != 0 or not staged_output_path.exists() or staged_output_path.stat().st_size == 0:
+        staged_output_path.unlink(missing_ok=True)
+        detail = ffmpeg_detail or "FFmpeg nu a returnat un fișier video."
+        raise VideoExportError("Exportul FFmpeg a eșuat: " + detail)
     try:
-        wav_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+        staged_output_path.replace(output_path)
+    except OSError as exc:
+        raise VideoExportError("Nu am putut finaliza fișierul video: " + str(exc)[:400]) from exc
+    if progress:
+        progress(0.90, "Codare H.264 și AAC completată")
+
+    # Every job owns a unique working directory; remove it after successful encode.
+    workdir_handle.cleanup()
     if progress:
         progress(1.0, "Export video gata")
     return {
         "path": str(output_path),
         "bytes": output_path.stat().st_size,
         "duration_seconds": round(video_duration, 2),
-        "frames": len(frames_meta),
+        "frames": frame_count,
         "resolution": resolution,
         "format": output_path.suffix.lstrip(".").lower(),
         "voice": voice,
